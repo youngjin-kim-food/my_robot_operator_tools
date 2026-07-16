@@ -204,7 +204,8 @@ COMMANDS = [
         "command": (
             f'set -o pipefail && mkdir -p "{HOME}/run_logs" && '
             f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/planar_layer_motion.py '
-            f'2>&1 | tee "{HOME}/run_logs/stacking_$(date +%Y%m%d_%H%M%S).txt"'
+            f'2>&1 | tee "{HOME}/run_logs/stacking_$(date +%Y%m%d_%H%M%S).txt"; '
+            f'rc=$?; "{HOME}/experiment_records/archive_run_outputs.sh" >/dev/null 2>&1; exit $rc'
         ),
     },
     {
@@ -218,7 +219,8 @@ COMMANDS = [
             f'python3 scripts/toolpath_layer_motion.py '
             f'--toolpath "{HOME}/robot_mini_slicer/output/star_fit45.json" '
             f'--max-layers 1 --perimeter-only '
-            f'2>&1 | tee "{HOME}/run_logs/stl_test_$(date +%Y%m%d_%H%M%S).txt"'
+            f'2>&1 | tee "{HOME}/run_logs/stl_test_$(date +%Y%m%d_%H%M%S).txt"; '
+            f'rc=$?; "{HOME}/experiment_records/archive_run_outputs.sh" >/dev/null 2>&1; exit $rc'
         ),
     },
     {
@@ -231,7 +233,8 @@ COMMANDS = [
             f'-o output/star_fit45.json && cd "{HOME}/cubemars_ros2_control" && '
             f'python3 scripts/toolpath_layer_motion.py '
             f'--toolpath "{HOME}/robot_mini_slicer/output/star_fit45.json" '
-            f'2>&1 | tee "{HOME}/run_logs/stl_full_$(date +%Y%m%d_%H%M%S).txt"'
+            f'2>&1 | tee "{HOME}/run_logs/stl_full_$(date +%Y%m%d_%H%M%S).txt"; '
+            f'rc=$?; "{HOME}/experiment_records/archive_run_outputs.sh" >/dev/null 2>&1; exit $rc'
         ),
     },
     {
