@@ -112,9 +112,9 @@ COMMANDS = [
     },
     {
         "label": "Robot Launch",
-        "description": "로봇 Bringup 시작. J2/J4는 스토퍼 원점, Hall Homing은 J2/J4 스킵.",
+        "description": "로봇 Bringup 시작. 홀센서 제거됨(2026-07-15) — 호밍 없이 바로 READY.",
         "title": "Robot Launch",
-        "command": "ros2 launch my_robot_ros2_control my_robot.launch.py",
+        "command": "ros2 launch my_robot_ros2_control my_robot.launch.py use_hall_homing:=false",
     },
     {
         "label": "Robot Launch 100Hz",
@@ -199,31 +199,39 @@ COMMANDS = [
     },
     {
         "label": "Run Stacking",
-        "description": "평면 레이어 모션 스크립트 실행.",
+        "description": "평면 레이어 모션 스크립트 실행. 로그: ~/run_logs/",
         "title": "Run Stacking",
-        "command": f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/planar_layer_motion.py',
+        "command": (
+            f'set -o pipefail && mkdir -p "{HOME}/run_logs" && '
+            f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/planar_layer_motion.py '
+            f'2>&1 | tee "{HOME}/run_logs/stacking_$(date +%Y%m%d_%H%M%S).txt"'
+        ),
     },
     {
         "label": "STL 궤적(테스트)",
-        "description": "별 도형 슬라이스 후 1층 외곽선만 로봇으로 궤적 실행 (익스트루더 X). 처음 확인용.",
+        "description": "별 도형 슬라이스 후 1층 외곽선만 로봇으로 궤적 실행 (익스트루더 X). 처음 확인용. 로그: ~/run_logs/",
         "title": "STL 궤적 테스트 (별/1층 외곽선)",
         "command": (
+            f'set -o pipefail && mkdir -p "{HOME}/run_logs" && '
             f'cd "{HOME}/robot_mini_slicer" && python3 slice_cli.py --shape star --fit 45 '
             f'-o output/star_fit45.json && cd "{HOME}/cubemars_ros2_control" && '
             f'python3 scripts/toolpath_layer_motion.py '
             f'--toolpath "{HOME}/robot_mini_slicer/output/star_fit45.json" '
-            f'--max-layers 1 --perimeter-only'
+            f'--max-layers 1 --perimeter-only '
+            f'2>&1 | tee "{HOME}/run_logs/stl_test_$(date +%Y%m%d_%H%M%S).txt"'
         ),
     },
     {
         "label": "STL 궤적(전체)",
-        "description": "별 도형 슬라이스 후 전체 층(외곽선+인필) 로봇으로 궤적 실행 (익스트루더 X).",
+        "description": "별 도형 슬라이스 후 전체 층(외곽선+인필) 로봇으로 궤적 실행 (익스트루더 X). 로그: ~/run_logs/",
         "title": "STL 궤적 전체 (별/전층 인필포함)",
         "command": (
+            f'set -o pipefail && mkdir -p "{HOME}/run_logs" && '
             f'cd "{HOME}/robot_mini_slicer" && python3 slice_cli.py --shape star --fit 45 '
             f'-o output/star_fit45.json && cd "{HOME}/cubemars_ros2_control" && '
             f'python3 scripts/toolpath_layer_motion.py '
-            f'--toolpath "{HOME}/robot_mini_slicer/output/star_fit45.json"'
+            f'--toolpath "{HOME}/robot_mini_slicer/output/star_fit45.json" '
+            f'2>&1 | tee "{HOME}/run_logs/stl_full_$(date +%Y%m%d_%H%M%S).txt"'
         ),
     },
     {
@@ -250,6 +258,15 @@ COMMANDS = [
         "title": "CAN Logging Status",
         "command": "ros2 run my_robot_operator_tools logging_cli status",
     },
+    {
+        "label": "모터 상태",
+        "description": "모터 온도/에러코드/전류 실시간 감시 (CAN 읽기 전용). CSV: ~/motor_status_log.csv",
+        "title": "모터 상태 모니터",
+        "command": (
+            f'cd "{HOME}/cubemars_ros2_control" && '
+            f'python3 scripts/monitor_motor_status.py'
+        ),
+    },
 ]
 
 SERVICE_CHECKS = {
@@ -271,9 +288,10 @@ STOP_PATTERNS = {
     "Joint States": "ros2 topic echo /joint_states",
     "Logging GUI": "ros2 run my_robot_operator_tools logging_gui",
     "Extruder GUI": "ros2 run my_robot_operator_tools extruder_gui",
+    "모터 상태": "python3 scripts/monitor_motor_status.py",
 }
 
-STOPPABLE_LABELS = {"Robot Launch", "MoveIt Launch", "Joint States", "Logging GUI", "Extruder GUI"}
+STOPPABLE_LABELS = {"Robot Launch", "MoveIt Launch", "Joint States", "Logging GUI", "Extruder GUI", "모터 상태"}
 
 RESET_PROCESS_PATTERNS = [
     "ros2 launch my_robot_ros2_control my_robot.launch.py",
@@ -282,6 +300,7 @@ RESET_PROCESS_PATTERNS = [
     "ros2 run my_robot_operator_tools logging_gui",
     "ros2 run my_robot_operator_tools extruder_gui",
     "python3 scripts/planar_layer_motion.py",
+    "python3 scripts/monitor_motor_status.py",
     "python3 scripts/joint_tracking_probe.py",
     "python3 scripts/quick_joint_shape_print.py",
     "my_robot_hall_bridge/hall_bridge_node",
@@ -367,7 +386,7 @@ WORKFLOW = [
     {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "Teach Bed", "Teach Bed 4-Point", "Teach Bed (Joints)"]},
     {"section": "4. 실행", "items": ["Run Stacking", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
-    {"section": "6. Logging", "items": ["Extruder GUI", "Logging GUI", "CAN Logging Status"]},
+    {"section": "6. Logging", "items": ["Extruder GUI", "Logging GUI", "CAN Logging Status", "모터 상태"]},
 ]
 
 COMMAND_BY_LABEL = {item["label"]: item for item in COMMANDS}
@@ -1552,8 +1571,10 @@ class LauncherGui:
             self.status_var.set("이미 실행 중: Robot Launch"); return
         if item["label"] in SERVICE_CHECKS and run_sourced_probe(SERVICE_CHECKS[item["label"]]):
             self.status_var.set(f"이미 실행 중: {item['label']}"); return
+        if item["label"] == "모터 상태" and process_running(STOP_PATTERNS["모터 상태"]):
+            self.status_var.set("이미 실행 중: 모터 상태"); return
         if item["label"] not in rl:
-            if not run_sourced_probe(SERVICE_CHECKS["Robot Launch"]) and item["label"] not in {"Logging GUI", "Extruder GUI"}:
+            if not run_sourced_probe(SERVICE_CHECKS["Robot Launch"]) and item["label"] not in {"Logging GUI", "Extruder GUI", "모터 상태"}:
                 self.status_var.set("Robot Launch를 먼저 실행하세요"); return
         motion_labels = {"Run Stacking", "STL 궤적(테스트)", "STL 궤적(전체)"}
         if item["label"] in motion_labels:
