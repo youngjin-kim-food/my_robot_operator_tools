@@ -95,7 +95,7 @@ COMMANDS = [
     },
     {
         "label": "Confirm J2+J4 Stopper",
-        "description": "Robot Launch 중 J2/J4 스토퍼 위치 확인 → +95도 자동 이동 후 set_origin.",
+        "description": "Robot Launch 중 J2/J4 스토퍼 위치 확인 → J2 +95° / J4 −95° 자동 이동 후 set_origin (J4는 반대쪽 스토퍼).",
         "title": "Confirm J2+J4 Stopper",
         "command": 'ros2 topic pub --once /j2j4_origin/confirm_stopper std_msgs/msg/Empty "{}"',
     },
@@ -107,7 +107,7 @@ COMMANDS = [
     },
     {
         "label": "Set J2+J4 Origin",
-        "description": "현재 위치(스토퍼)에서 +95도 이동 후 write_set_origin.",
+        "description": "현재 위치(스토퍼)에서 J2 +95° / J4 −95° 이동 후 write_set_origin (J4는 반대쪽 스토퍼).",
         "title": "Set J2+J4 Origin",
         "command": 'ros2 topic pub --once /manual_origin/set_origin_joints std_msgs/msg/Int32MultiArray "{data: [2, 4]}"',
     },
