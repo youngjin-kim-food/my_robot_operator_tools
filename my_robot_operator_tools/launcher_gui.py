@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import signal
 import math
@@ -977,6 +978,11 @@ class LauncherGui:
         self.extruder_command_pub = self.node.create_publisher(String, EXTRUDER_COMMAND_TOPIC, 10)
         self.extruder_status_sub = self.node.create_subscription(
             String, EXTRUDER_STATUS_TOPIC, self.extruder_status_callback, 10)
+        # CAN 링크 워치독 상태 (/robot_health, 하드웨어 인터페이스가 1Hz 발행)
+        self.health_sub = self.node.create_subscription(
+            String, "/robot_health", self.robot_health_callback, 10)
+        self.last_health = None
+        self.last_health_time = 0.0
 
         _setup_ttk_styles(root)
 
@@ -1023,8 +1029,18 @@ class LauncherGui:
         # 민트 액센트 라인
         tk.Frame(main, bg=MINT, height=2).pack(fill="x", pady=(12, 0))
 
+        # ═══ CAN 헬스 경보 배너 (평소 숨김) ═══
+        self.health_banner = tk.Frame(main, bg=RED)
+        self.health_banner_var = tk.StringVar(value="")
+        self.health_banner_label = tk.Label(
+            self.health_banner, textvariable=self.health_banner_var,
+            fg="#ffffff", bg=RED, font=("Sans", 12, "bold"), pady=8)
+        self.health_banner_label.pack(fill="x")
+        self._health_banner_visible = False
+
         body = tk.Frame(main, bg=BG_DARK)
         body.pack(fill="both", expand=True)
+        self._body_frame = body
         left_col = tk.Frame(body, bg=BG_DARK)
         left_col.pack(side="left", fill="both", expand=True)
         right_col = tk.Frame(body, bg=BG_DARK, width=330)
@@ -1090,6 +1106,7 @@ class LauncherGui:
         self.refresh_state()
         self.update_tcp_live()
         self.spin_ros()
+        self._update_health_banner()
 
     # ── 상태 카드 (왼쪽 색상 바 포함) ──
 
@@ -1359,6 +1376,61 @@ class LauncherGui:
 
     def extruder_status_callback(self, msg):
         self.extruder_last_var.set(f"Extruder: {time.strftime('%H:%M:%S')}  {msg.data.strip()}")
+
+    # ── CAN 헬스 배너 ──
+
+    def robot_health_callback(self, msg):
+        try:
+            self.last_health = json.loads(msg.data)
+        except (ValueError, TypeError):
+            return
+        self.last_health_time = time.time()
+
+    def _show_health_banner(self, text, color):
+        self.health_banner_var.set(text)
+        self.health_banner.configure(bg=color)
+        self.health_banner_label.configure(bg=color)
+        if not self._health_banner_visible:
+            self.health_banner.pack(fill="x", pady=(8, 0), before=self._body_frame)
+            self._health_banner_visible = True
+
+    def _hide_health_banner(self):
+        if self._health_banner_visible:
+            self.health_banner.pack_forget()
+            self._health_banner_visible = False
+
+    def _update_health_banner(self):
+        robot_on = self.robot_ready_var.get() == "ON"
+        age = time.time() - self.last_health_time if self.last_health_time else None
+        h = self.last_health
+
+        if not robot_on:
+            # Robot Launch가 내려가면 헬스 발행도 없는 게 정상 — 배너/이전 상태 정리
+            self._hide_health_banner()
+            self.last_health = None
+            self.last_health_time = 0.0
+        elif h is None:
+            self._hide_health_banner()
+        elif age is not None and age > 5.0:
+            self._show_health_banner(
+                f"🔴 /robot_health 수신 두절 ({age:.0f}초) — ros2_control 정지/행 의심. "
+                "Robot Launch 터미널을 확인하세요.", RED)
+        else:
+            lost = [f"J{i+1}" for i, v in enumerate(h.get("lost", [])) if v]
+            frozen = [f"J{i+1}" for i, v in enumerate(h.get("frozen", [])) if v]
+            if lost:
+                self._show_health_banner(
+                    f"🔴 CAN 피드백 두절: {','.join(lost)} — 모터가 홀드를 잃고 "
+                    "낙하할 수 있음! 암 지지 후 USB허브/배선 확인 "
+                    f"(버스에러 {h.get('bus_errors', '?')})", RED)
+            elif frozen:
+                self._show_health_banner(
+                    f"🟠 CAN 동결 래치: {','.join(frozen)} — 통신 복구됨, 현재 위치 홀드 중. "
+                    "Bed Free ON→OFF 토글로 정상 제어 복귀", AMBER)
+            else:
+                self._hide_health_banner()
+
+        self.root.after(1000, self._update_health_banner)
 
     def publish_extruder_command(self, line):
         m = String(); m.data = line; self.extruder_command_pub.publish(m)
