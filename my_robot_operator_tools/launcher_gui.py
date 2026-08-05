@@ -30,7 +30,7 @@ HOME = os.path.expanduser("~")
 HOME_ZERO_LOCK = "/tmp/robot_home_zero_active"
 EXTRUDER_COMMAND_TOPIC = "/extruder/command"
 EXTRUDER_STATUS_TOPIC = "/extruder/status"
-EXTRUDER_MOTORS = ("A", "B", "C")
+# (펌웨어 v2부터 압출기는 1채널 — 모터 이름 인자가 없어졌다)
 BED_CONFIG_PATH = os.path.join(HOME, "cubemars_ros2_control", "config", "bed_config.yaml")
 
 # ── Dark industrial theme ──
@@ -1440,9 +1440,10 @@ class LauncherGui:
         self.status_var.set("Extruder: STATUS 요청 전송")
 
     def stop_all_extruder(self):
-        for motor in EXTRUDER_MOTORS:
-            self.publish_extruder_command(f"STOP {motor}")
-        self.status_var.set("Extruder: STOP A/B/C 전송")
+        # 펌웨어 v2는 1채널이고 STOP에 모터 이름이 없다 (v1의 "STOP A/B/C"는 에러로 튕겨
+        # 실제로 안 멈춘다). 프로토콜: cubemars firmware/EXTRUDER_V2_NOTES.md
+        self.publish_extruder_command("STOP")
+        self.status_var.set("Extruder: STOP 전송")
 
     # ── 제어 동작 ──
 
