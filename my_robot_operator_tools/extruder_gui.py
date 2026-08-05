@@ -23,6 +23,7 @@ STATUS_TOPIC = "/extruder/status"
 # 1600 steps/s = 60rpm.
 DEFAULT_RATE = 800
 DEFAULT_MOVE_STEPS = 1600     # 8배 설정에서 정확히 1바퀴
+DEFAULT_DIRECTION = 1         # 1 = 소재를 미는(압출) 방향 — 2026-08-05 실측
 MAX_RATE = 20000              # 펌웨어 상한과 동일
 
 # 상태 수신이 이보다 오래 끊기면 브릿지가 죽은 것으로 본다.
@@ -44,7 +45,7 @@ class ExtruderGui:
 
         self.rate_var = tk.IntVar(value=DEFAULT_RATE)
         self.move_steps_var = tk.IntVar(value=DEFAULT_MOVE_STEPS)
-        self.direction_var = tk.IntVar(value=0)
+        self.direction_var = tk.IntVar(value=DEFAULT_DIRECTION)
 
         self.link_var = tk.StringVar(value="브릿지: 응답 없음")
         self.run_var = tk.StringVar(value="정지")
@@ -187,16 +188,16 @@ class ExtruderGui:
         dir_box.pack(fill="x", pady=(12, 0))
         ttk.Radiobutton(
             dir_box,
-            text="0 = 반시계",
+            text="1 = 압출 (미는 방향)",
             variable=self.direction_var,
-            value=0,
+            value=1,
             command=self.set_direction,
         ).pack(side="left")
         ttk.Radiobutton(
             dir_box,
-            text="1 = 시계",
+            text="0 = 역방향",
             variable=self.direction_var,
-            value=1,
+            value=0,
             command=self.set_direction,
         ).pack(side="left", padx=(12, 0))
         ttk.Label(
