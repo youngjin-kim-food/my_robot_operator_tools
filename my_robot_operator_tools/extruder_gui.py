@@ -13,11 +13,15 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 import rclpy
+from rclpy.executors import SingleThreadedExecutor
 from std_msgs.msg import String
 
 
 COMMAND_TOPIC = "/extruder/command"
 STATUS_TOPIC = "/extruder/status"
+
+SPIN_PERIOD_MS = 50           # ROS 콜백 처리 주기
+SPIN_BATCH = 20               # 한 틱에 처리할 콜백 최대 개수
 
 # 스크류 압출은 저속이라 기본값을 낮게 잡는다. 마이크로스텝 8배 기준
 # 1600 steps/s = 60rpm.
@@ -34,6 +38,9 @@ class ExtruderGui:
     def __init__(self, root, node):
         self.root = root
         self.node = node
+        # 실행자를 한 번만 만들어 재사용 (rclpy.spin_once는 호출마다 새로 만든다)
+        self.executor = SingleThreadedExecutor()
+        self.executor.add_node(node)
         self.command_pub = node.create_publisher(String, COMMAND_TOPIC, 10)
         self.status_sub = node.create_subscription(
             String, STATUS_TOPIC, self._status_callback, 10
@@ -219,8 +226,11 @@ class ExtruderGui:
 
     # ── ROS ───────────────────────────────────────────────────────
     def _spin_ros(self):
-        rclpy.spin_once(self.node, timeout_sec=0.0)
-        self.root.after(50, self._spin_ros)
+        # spin_once는 콜백을 하나만 처리한다. 브릿지 재연결 직후처럼 STATE/응답이
+        # 몰려 들어오면 50ms에 하나씩으로는 큐가 밀려 표시가 실제보다 뒤처진다.
+        for _ in range(SPIN_BATCH):
+            self.executor.spin_once(timeout_sec=0.0)
+        self.root.after(SPIN_PERIOD_MS, self._spin_ros)
 
     def _publish(self, line):
         msg = String()
