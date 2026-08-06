@@ -96,21 +96,21 @@ COMMANDS = [
     {
         "label": "Confirm J2+J4 Stopper",
         "description": "Robot Launch 중 J2/J4 스토퍼 위치 확인 → 자동 이동 후 set_origin.\n"
-                       "J2 = 반대쪽 스토퍼(−95°, 2026-08-06 베드 충돌 회피), J4 = 기존 스토퍼(+95°).",
+                       "J2·J4 모두 반대쪽 스토퍼(−95°, 2026-08-06 베드 충돌 회피).",
         "title": "Confirm J2+J4 Stopper",
         "command": 'ros2 topic pub --once /j2j4_origin/confirm_stopper std_msgs/msg/Empty "{}"',
     },
     {
         "label": "J2+J4 Free",
         "description": "J2/J4 전류 OFF → 손으로 스토퍼까지 이동 가능.\n"
-                       "J2는 반대쪽 스토퍼(시계방향 끝)까지 미세요.",
+                       "J2·J4 모두 반대쪽 스토퍼(시계방향 끝)까지 미세요.",
         "title": "J2+J4 Free",
         "command": 'ros2 topic pub --once /j2j4_origin/free std_msgs/msg/Bool "{data: true}"',
     },
     {
         "label": "Set J2+J4 Origin",
-        "description": "스토퍼에서 자동 이동(J2 −95° / J4 +95°) 후 write_set_origin.\n"
-                       "누르기 전에 J2는 반대쪽 스토퍼, J4는 기존 스토퍼에 밀어둘 것.",
+        "description": "스토퍼에서 자동 이동(J2·J4 각 −95°) 후 write_set_origin.\n"
+                       "누르기 전에 두 관절 모두 반대쪽 스토퍼에 밀어둘 것.",
         "title": "Set J2+J4 Origin",
         "command": 'ros2 topic pub --once /manual_origin/set_origin_joints std_msgs/msg/Int32MultiArray "{data: [2, 4]}"',
     },
