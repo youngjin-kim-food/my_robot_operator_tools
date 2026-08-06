@@ -736,11 +736,23 @@ class TeachBed2PointWindow:
             self._log(f"[ERROR] {label}: base_link->tcp TF 없음. Robot Launch가 켜져 있어야 합니다.")
             return
         xyz, quat = pose
-        self.captured[key] = (xyz, quat)
+        # 관절각도 같이 잡아둔다. 베드만 새로 교시하고 교시 자세를 안 바꾸면
+        # direct_teach_approach가 옛 자세로 로봇을 보낸다 (2026-08-06 실제로 겪음).
+        joints = None
+        if self.launcher.joint_state_ready(max_age_sec=2.0):
+            joints = [math.degrees(p) for p in self.launcher.current_joint_positions]
+        self.captured[key] = (xyz, quat, joints)
         self.point_vars[key].set(
             f"{label}: [{xyz[0]*1000:8.2f}, {xyz[1]*1000:8.2f}, {xyz[2]*1000:8.2f}] mm")
         self.status_var.set(f"{label} 저장됨.")
         self._log(f"{label} 저장: {xyz[0]:.6f}, {xyz[1]:.6f}, {xyz[2]:.6f}")
+        if key == "front_right":
+            if joints:
+                self._log("  교시 자세(관절각)도 같이 저장: "
+                          + ", ".join(f"J{i+1}={d:.1f}°" for i, d in enumerate(joints)))
+            else:
+                self._log("  [주의] /joint_states 없음 — 교시 자세는 옛 값 그대로 남는다. "
+                          "Run Stacking이 엉뚱한 곳으로 갈 수 있다.")
 
     def _run(self, save):
         missing = [label for key, label in TEACH_2P_POINTS if key not in self.captured]
@@ -762,6 +774,7 @@ class TeachBed2PointWindow:
         fr = self.captured["front_right"][0]
         br = self.captured["back_right"][0]
         quat = self.captured["front_right"][1]
+        joints = self.captured["front_right"][2]
 
         # 음수 좌표가 옵션으로 오인되지 않게 --opt=value 형태로 준다.
         cmd = [
@@ -774,6 +787,10 @@ class TeachBed2PointWindow:
             f"--offset-v={off_v:.6f}",
             f"--offset-n={off_n:.6f}",
         ]
+        if joints:
+            cmd.append("--joints=" + ",".join(f"{d:.3f}" for d in joints))
+        else:
+            cmd.append("--no-teach-pose")
         if self.flip_var.get():
             cmd.append("--flip-u")
         cmd.append("--yes" if save else "--dry-run")
