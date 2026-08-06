@@ -14,6 +14,7 @@ import yaml
 
 import rclpy
 from rclpy.action import ActionClient
+from rclpy.executors import SingleThreadedExecutor
 from action_msgs.srv import CancelGoal
 from builtin_interfaces.msg import Duration as RosDuration
 from control_msgs.action import FollowJointTrajectory
@@ -273,12 +274,20 @@ COMMANDS = [
     },
 ]
 
-SERVICE_CHECKS = {
-    "Robot Launch": "ros2 node list | grep -q '^/controller_manager$'",
-    "MoveIt Launch": "ros2 node list | grep -q '^/move_group$'",
-    "Logging GUI": "ros2 node list | grep -q '^/logging_gui$'",
-    "Extruder GUI": "ros2 node list | grep -q '^/extruder_gui$'",
-    "Extruder Node": "ros2 node list | grep -q '^/extruder_serial_node$'",
+# 상태 판정에 쓰는 ROS 노드 이름 (네임스페이스 포함, 절대경로).
+# 예전에는 항목마다 `bash -lc "source ...; ros2 node list | grep"`를 동기로 돌렸는데,
+# 한 번에 0.6~1.0초가 걸려 2.5초 주기 안에서 GUI가 계속 얼어붙었다 (2026-08-06).
+# 지금은 런처 자신의 rclpy 노드로 그래프를 직접 조회한다 — 프로세스 생성 없음, 즉시.
+REFRESH_PERIOD_MS = 2500     # 상태 폴링 주기
+SPIN_PERIOD_MS = 50          # ROS 콜백 처리 주기
+SPIN_BATCH = 20              # 한 틱에 처리할 콜백 최대 개수 (joint_states 밀림 방지)
+
+NODE_CHECKS = {
+    "Robot Launch": "/controller_manager",
+    "MoveIt Launch": "/move_group",
+    "Logging GUI": "/logging_gui",
+    "Extruder GUI": "/extruder_gui",
+    "Extruder Node": "/extruder_serial_node",
 }
 
 TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI", "Joint States"}
@@ -450,17 +459,8 @@ def terminal_command(title, command):
     return None
 
 
-def run_sourced_probe(command, timeout_sec=1.0):
-    script = " && ".join([*SETUP_LINES, command])
-    try:
-        result = subprocess.run(
-            ["bash", "-lc", script],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=timeout_sec, check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return False
-    return result.returncode == 0
+# (삭제됨) run_sourced_probe — `bash -lc "source ...; ros2 node list"`를 동기로 돌리던 상태 조회.
+# 한 번에 0.6~1.0초가 걸려 GUI가 계속 멈췄다. 이제 live_nodes()가 그래프를 직접 본다.
 
 
 # ── Styled tk.Button factory ──
@@ -931,6 +931,10 @@ class LauncherGui:
     def __init__(self, root, node):
         self.root = root
         self.node = node
+        # 실행자를 한 번만 만들어 재사용한다. rclpy.spin_once(node)는 호출할 때마다
+        # SingleThreadedExecutor를 새로 만들고 노드를 넣었다 빼는데, 50ms마다 그러면 낭비다.
+        self.executor = SingleThreadedExecutor()
+        self.executor.add_node(self.node)
         self.root.title("로봇 시스템 대시보드")
         self.root.geometry("1280x800")
         self.root.minsize(1060, 680)
@@ -1565,17 +1569,45 @@ class LauncherGui:
         self.root.after(250, self.root.destroy)
 
     def spin_ros(self):
-        rclpy.spin_once(self.node, timeout_sec=0.0)
-        self.root.after(50, self.spin_ros)
+        # spin_once는 콜백을 하나만 처리한다. joint_states가 100Hz로 들어오는데 50ms마다
+        # 하나씩만 빼면 큐가 계속 밀려 TCP 표시/Joint age가 실제보다 뒤처진다.
+        # 한 틱에 여러 개를 비운다 (할 일이 없으면 timeout 0이라 즉시 반환).
+        for _ in range(SPIN_BATCH):
+            self.executor.spin_once(timeout_sec=0.0)
+        self.root.after(SPIN_PERIOD_MS, self.spin_ros)
 
     # ── 상태 관리 ──
 
+    def live_nodes(self):
+        """현재 ROS 그래프의 노드 이름 집합(절대경로). 조회 실패 시 None."""
+        try:
+            return {
+                (ns.rstrip("/") + "/" + name)
+                for name, ns in self.node.get_node_names_and_namespaces()
+            }
+        except Exception:
+            return None
+
+    def node_up(self, label, nodes=None):
+        target = NODE_CHECKS.get(label)
+        if target is None:
+            return False
+        if nodes is None:
+            nodes = self.live_nodes()
+        return nodes is not None and target in nodes
+
     def refresh_state(self):
-        robot_ok = run_sourced_probe(SERVICE_CHECKS["Robot Launch"])
-        moveit_ok = run_sourced_probe(SERVICE_CHECKS["MoveIt Launch"])
-        log_ok = run_sourced_probe(SERVICE_CHECKS["Logging GUI"])
-        ext_gui_ok = run_sourced_probe(SERVICE_CHECKS["Extruder GUI"])
-        ext_node_ok = run_sourced_probe(SERVICE_CHECKS["Extruder Node"])
+        nodes = self.live_nodes()
+        if nodes is None:
+            # 그래프 조회 실패 — 전부 OFF로 깜빡이게 두지 말고 이전 표시를 유지한다.
+            self.root.after(REFRESH_PERIOD_MS, self.refresh_state)
+            return
+
+        robot_ok = self.node_up("Robot Launch", nodes)
+        moveit_ok = self.node_up("MoveIt Launch", nodes)
+        log_ok = self.node_up("Logging GUI", nodes)
+        ext_gui_ok = self.node_up("Extruder GUI", nodes)
+        ext_node_ok = self.node_up("Extruder Node", nodes)
         js_ok = process_running(STOP_PATTERNS["Joint States"])
 
         self.stop_buttons["Robot Launch"].configure(state="normal" if robot_ok else "disabled")
@@ -1620,9 +1652,9 @@ class LauncherGui:
         self.buttons["Logging GUI"].configure(state="disabled" if log_ok else "normal")
         self.buttons["Extruder GUI"].configure(state="disabled" if ext_gui_ok else "normal")
         self.buttons["CAN Logging Status"].configure(state="normal" if robot_ok else "disabled")
-        if ext_node_ok:
-            self.publish_extruder_command("STATUS")
-        self.root.after(2500, self.refresh_state)
+        # extruder_serial_node가 5Hz로 STATUS를 보내 STATE를 계속 퍼블리시하므로
+        # 런처가 따로 STATUS를 또 쏠 필요가 없다 (시리얼 트래픽 중복).
+        self.root.after(REFRESH_PERIOD_MS, self.refresh_state)
 
     def _set_button_state(self, label, state):
         b = self.buttons.get(label)
@@ -1641,15 +1673,19 @@ class LauncherGui:
     def launch(self, item):
         if item["command"] == "__jog__":
             self.open_jog_window(); return
+        # 그래프를 한 번만 조회해서 아래 판정에 전부 재사용한다.
+        # (예전엔 버튼 한 번 누를 때마다 blocking probe를 최대 4번 돌려 몇 초씩 멈췄다.)
+        nodes = self.live_nodes()
         rl = {"Robot Launch", "Robot Launch 100Hz", "Robot Launch 50Hz", "Robot Launch 20Hz"}
-        if item["label"] in rl and run_sourced_probe(SERVICE_CHECKS["Robot Launch"]):
+        robot_ok = self.node_up("Robot Launch", nodes)
+        if item["label"] in rl and robot_ok:
             self.status_var.set("이미 실행 중: Robot Launch"); return
-        if item["label"] in SERVICE_CHECKS and run_sourced_probe(SERVICE_CHECKS[item["label"]]):
+        if item["label"] in NODE_CHECKS and self.node_up(item["label"], nodes):
             self.status_var.set(f"이미 실행 중: {item['label']}"); return
         if item["label"] == "모터 상태" and process_running(STOP_PATTERNS["모터 상태"]):
             self.status_var.set("이미 실행 중: 모터 상태"); return
         if item["label"] not in rl:
-            if not run_sourced_probe(SERVICE_CHECKS["Robot Launch"]) and item["label"] not in {"Logging GUI", "Extruder GUI", "모터 상태"}:
+            if not robot_ok and item["label"] not in {"Logging GUI", "Extruder GUI", "모터 상태"}:
                 self.status_var.set("Robot Launch를 먼저 실행하세요"); return
         motion_labels = {"Run Stacking", "STL 궤적(테스트)", "STL 궤적(전체)"}
         if item["label"] in motion_labels:
@@ -1658,7 +1694,7 @@ class LauncherGui:
                 messagebox.showwarning("Home Zero 실행 중",
                                        f"Home Zero trajectory가 아직 실행 중입니다.\n완료 후 {item['label']}을 다시 누르세요.")
                 return
-            if not run_sourced_probe(SERVICE_CHECKS["MoveIt Launch"]):
+            if not self.node_up("MoveIt Launch", nodes):
                 self.status_var.set(f"{item['label']} 전에 MoveIt Launch를 실행하세요"); return
         command_str = item["command"]
         if item["label"] in rl:
