@@ -13,6 +13,7 @@ from tkinter import messagebox, ttk
 import yaml
 
 import rclpy
+import tf2_ros
 from rclpy.action import ActionClient
 from rclpy.executors import SingleThreadedExecutor
 from action_msgs.srv import CancelGoal
@@ -199,7 +200,7 @@ COMMANDS = [
                        "플레이트가 높아 4점을 못 짚을 때. 폭은 터미널에서 mm로 물어봄.\n"
                        "로봇을 안 움직이므로 Bed Free 없이 조그로 교시 가능.",
         "title": "Teach Bed 2-Point",
-        "command": f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/teach_bed_two_points.py',
+        "command": "__teach2p__",
     },
     {
         "label": "Teach Bed (Joints)",
@@ -532,6 +533,167 @@ def _setup_ttk_styles(root):
     style.map("TRadiobutton",
               background=[("active", BG_DARK)],
               indicatorcolor=[("selected", MINT)])
+
+
+# ─────────────────────────────────────────────────────────────
+#  2점 베드 교시 창
+#
+#  우앞·우뒤 두 점만 손으로 짚어 저장하고, 가로폭은 여기서 숫자로 준다.
+#  좌표 읽기(TF)는 여기서 하고, 기하 계산·저장은 cubemars 쪽
+#  scripts/teach_bed_two_points.py 를 비대화 모드로 불러서 맡긴다
+#  (계산식을 GUI에 복제하지 않기 위해서다).
+# ─────────────────────────────────────────────────────────────
+
+TEACH_2P_SCRIPT = os.path.join(HOME, "cubemars_ros2_control", "scripts",
+                               "teach_bed_two_points.py")
+TEACH_2P_POINTS = [("front_right", "우앞"), ("back_right", "우뒤")]
+
+
+class TeachBed2PointWindow:
+    def __init__(self, parent_tk, launcher):
+        self.launcher = launcher
+        self.node = launcher.node
+        self.win = tk.Toplevel(parent_tk)
+        self.win.title("Teach Bed 2-Point")
+        self.win.geometry("760x560")
+        self.win.configure(bg=BG_DARK)
+
+        self.width_var = tk.DoubleVar(value=30.0)      # mm
+        self.flip_var = tk.BooleanVar(value=False)
+        self.status_var = tk.StringVar(value="우앞부터 짚고 저장하세요.")
+        self.captured = {}          # key -> (xyz, quat)
+        self.point_vars = {key: tk.StringVar(value=f"{label}: 미저장")
+                           for key, label in TEACH_2P_POINTS}
+        self._build_ui()
+
+    # ── UI ──
+    def _build_ui(self):
+        frame = tk.Frame(self.win, bg=BG_DARK, padx=18, pady=16)
+        frame.pack(fill="both", expand=True)
+
+        tk.Label(frame, text="Teach Bed 2-Point", font=("Sans", 14, "bold"),
+                 fg=TEXT, bg=BG_DARK).pack(anchor="w")
+        tk.Label(frame,
+                 text="우앞·우뒤 두 점을 짚어 세로변을 재고, 가로폭은 아래 값으로 왼쪽에 합성합니다.\n"
+                      "로봇을 움직이지 않습니다 — Bed Free로 손으로 옮기고 [저장]을 누르세요.",
+                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 9), justify="left").pack(anchor="w", pady=(4, 10))
+
+        # 폭 / 반전
+        ctrl = tk.Frame(frame, bg=BG_DARK)
+        ctrl.pack(fill="x", pady=(0, 8))
+        tk.Label(ctrl, text="가로폭:", fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        ttk.Spinbox(ctrl, from_=5.0, to=300.0, increment=1.0,
+                    textvariable=self.width_var, width=7).pack(side="left", padx=4)
+        tk.Label(ctrl, text="mm", fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        ttk.Checkbutton(ctrl, text="왼쪽 방향 반전 (--flip-u)",
+                        variable=self.flip_var).pack(side="left", padx=(16, 0))
+
+        # 점 저장
+        panel_border = tk.Frame(frame, bg=BORDER)
+        panel_border.pack(fill="x", pady=(4, 8))
+        panel = tk.Frame(panel_border, bg=BG_PANEL, padx=10, pady=8)
+        panel.pack(fill="both", expand=True, padx=1, pady=1)
+        for key, label in TEACH_2P_POINTS:
+            row = tk.Frame(panel, bg=BG_PANEL)
+            row.pack(fill="x", pady=3)
+            _btn(row, f"{label} 저장", lambda k=key: self._capture(k),
+                 width=10).pack(side="left")
+            tk.Label(row, textvariable=self.point_vars[key], fg=TEXT, bg=BG_PANEL,
+                     font=("Monospace", 10), anchor="w").pack(side="left", padx=(10, 0))
+
+        act = tk.Frame(frame, bg=BG_DARK)
+        act.pack(fill="x", pady=(4, 8))
+        _btn(act, "미리보기 (저장 안 함)", lambda: self._run(save=False)).pack(side="left")
+        _btn(act, "▶  계산 & 저장", lambda: self._run(save=True),
+             bg="#14453a", fg=MINT, hover_bg="#1a5c4c", hover_fg="#b5f5d3",
+             font=("Sans", 11, "bold")).pack(side="left", padx=(8, 0))
+        _btn(act, "초기화", self._reset).pack(side="right")
+
+        self.output = tk.Text(frame, height=14, bg=BG_PANEL, fg=TEXT,
+                              insertbackground=TEXT, font=("Monospace", 9),
+                              relief="flat", highlightthickness=1,
+                              highlightbackground=BORDER)
+        self.output.pack(fill="both", expand=True)
+
+        tk.Label(frame, textvariable=self.status_var, fg=TEXT_DIM, bg=BG_DARK,
+                 font=("Sans", 9)).pack(anchor="w", pady=(8, 0))
+
+    # ── 동작 ──
+    def _log(self, text):
+        self.output.insert("end", text if text.endswith("\n") else text + "\n")
+        self.output.see("end")
+
+    def _reset(self):
+        self.captured.clear()
+        for key, label in TEACH_2P_POINTS:
+            self.point_vars[key].set(f"{label}: 미저장")
+        self.output.delete("1.0", "end")
+        self.status_var.set("초기화됨. 우앞부터 짚고 저장하세요.")
+
+    def _capture(self, key):
+        label = dict(TEACH_2P_POINTS)[key]
+        pose = self.launcher.lookup_tcp_pose()
+        if pose is None:
+            self.status_var.set(f"{label}: TCP 좌표를 읽지 못했습니다 — Robot Launch 확인")
+            self._log(f"[ERROR] {label}: base_link->tcp TF 없음. Robot Launch가 켜져 있어야 합니다.")
+            return
+        xyz, quat = pose
+        self.captured[key] = (xyz, quat)
+        self.point_vars[key].set(
+            f"{label}: [{xyz[0]*1000:8.2f}, {xyz[1]*1000:8.2f}, {xyz[2]*1000:8.2f}] mm")
+        self.status_var.set(f"{label} 저장됨.")
+        self._log(f"{label} 저장: {xyz[0]:.6f}, {xyz[1]:.6f}, {xyz[2]:.6f}")
+
+    def _run(self, save):
+        missing = [label for key, label in TEACH_2P_POINTS if key not in self.captured]
+        if missing:
+            self.status_var.set(f"아직 안 짚은 점: {', '.join(missing)}")
+            return
+        try:
+            width_m = float(self.width_var.get()) / 1000.0
+        except (tk.TclError, ValueError):
+            self.status_var.set("가로폭이 숫자가 아닙니다.")
+            return
+        if width_m <= 0.0:
+            self.status_var.set("가로폭은 0보다 커야 합니다.")
+            return
+
+        fr = self.captured["front_right"][0]
+        br = self.captured["back_right"][0]
+        quat = self.captured["front_right"][1]
+
+        # 음수 좌표가 옵션으로 오인되지 않게 --opt=value 형태로 준다.
+        cmd = [
+            "python3", TEACH_2P_SCRIPT,
+            "--width", f"{width_m:.6f}",
+            f"--front-right={fr[0]:.6f},{fr[1]:.6f},{fr[2]:.6f}",
+            f"--back-right={br[0]:.6f},{br[1]:.6f},{br[2]:.6f}",
+            f"--quat={quat[0]:.6f},{quat[1]:.6f},{quat[2]:.6f},{quat[3]:.6f}",
+        ]
+        if self.flip_var.get():
+            cmd.append("--flip-u")
+        cmd.append("--yes" if save else "--dry-run")
+
+        self.output.delete("1.0", "end")
+        self.status_var.set("계산 중...")
+        self.win.update_idletasks()
+        try:
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True,
+                                  timeout=30, check=False)
+        except Exception as exc:
+            self.status_var.set("스크립트 실행 실패")
+            self._log(f"[ERROR] {exc}")
+            return
+
+        self._log(proc.stdout.rstrip())
+        if proc.returncode != 0:
+            self.status_var.set(f"실패 (exit {proc.returncode})")
+            return
+        if save:
+            self.status_var.set("저장 완료 — 왼쪽이 맞는지 확인하세요 (틀리면 반전 체크 후 다시)")
+        else:
+            self.status_var.set("미리보기 — 값이 맞으면 [계산 & 저장]")
 
 
 # ─────────────────────────────────────────────────────────────
@@ -974,6 +1136,7 @@ class LauncherGui:
         self._bed_frame_cache = None
         self._bed_frame_mtime = None
         self._jog_window = None
+        self._teach2p_window = None
         # Robot Launch 시 CAN CSV 로깅 자동 시작 여부 (기본 OFF — 로그가 수 GB로 커짐)
         self.can_logging_var = tk.BooleanVar(value=False)
 
@@ -993,6 +1156,10 @@ class LauncherGui:
         # CAN 링크 워치독 상태 (/robot_health, 하드웨어 인터페이스가 1Hz 발행)
         self.health_sub = self.node.create_subscription(
             String, "/robot_health", self.robot_health_callback, 10)
+        # 2점 베드 교시에서 TCP 좌표를 읽는 용도. TF라 MoveIt이 없어도 된다
+        # (기존 TCP 표시는 MoveIt FK 서비스를 쓴다).
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self.node)
         self.last_health = None
         self.last_health_time = 0.0
 
@@ -1670,6 +1837,27 @@ class LauncherGui:
         if b is not None:
             b.configure(state=state)
 
+    def lookup_tcp_pose(self):
+        """base_link -> tcp 현재 값. (xyz, quat) 또는 실패 시 None."""
+        try:
+            t = self.tf_buffer.lookup_transform(BASE_LINK, TCP_LINK, rclpy.time.Time())
+        except Exception as exc:
+            self.node.get_logger().warn(f"TCP TF 조회 실패: {exc}")
+            return None
+        p = t.transform.translation
+        r = t.transform.rotation
+        return ([float(p.x), float(p.y), float(p.z)],
+                [float(r.x), float(r.y), float(r.z), float(r.w)])
+
+    def open_teach2p_window(self):
+        if self._teach2p_window is not None:
+            try:
+                if self._teach2p_window.win.winfo_exists():
+                    self._teach2p_window.win.lift(); return
+            except tk.TclError:
+                pass
+        self._teach2p_window = TeachBed2PointWindow(self.root, self)
+
     def open_jog_window(self):
         if self._jog_window is not None:
             try:
@@ -1682,6 +1870,8 @@ class LauncherGui:
     def launch(self, item):
         if item["command"] == "__jog__":
             self.open_jog_window(); return
+        if item["command"] == "__teach2p__":
+            self.open_teach2p_window(); return
         # 그래프를 한 번만 조회해서 아래 판정에 전부 재사용한다.
         # (예전엔 버튼 한 번 누를 때마다 blocking probe를 최대 4번 돌려 몇 초씩 멈췄다.)
         nodes = self.live_nodes()
@@ -1725,10 +1915,12 @@ class LauncherGui:
 def print_dry_run():
     for item in COMMANDS:
         print(f"## {item['label']}")
-        if item["command"] != "__jog__":
-            print(build_shell_script(item["command"]))
-        else:
+        if item["command"] == "__jog__":
             print("  [Joint Jog GUI 창 열기]")
+        elif item["command"] == "__teach2p__":
+            print("  [Teach Bed 2-Point GUI 창 열기]")
+        else:
+            print(build_shell_script(item["command"]))
         print()
 
 
