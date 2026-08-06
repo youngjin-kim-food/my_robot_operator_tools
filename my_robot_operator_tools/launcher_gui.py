@@ -33,6 +33,7 @@ EXTRUDER_COMMAND_TOPIC = "/extruder/command"
 EXTRUDER_STATUS_TOPIC = "/extruder/status"
 # (펌웨어 v2부터 압출기는 1채널 — 모터 이름 인자가 없어졌다)
 BED_CONFIG_PATH = os.path.join(HOME, "cubemars_ros2_control", "config", "bed_config.yaml")
+REPORT_ARCHIVER = os.path.join(HOME, "experiment_records", "archive_run_outputs.sh")
 
 # ── Dark industrial theme ──
 BG_DARK = "#0b0f0e"
@@ -80,6 +81,47 @@ SAFE_POSES_DEG = {
     "Ready": [ 0.0, -45.0, 90.0, 0.0, 45.0, 0.0],
     "Work":  [11.5, -28.6, 68.8, 0.0, 28.6, 0.0],
 }
+
+
+def _report_run_command(
+        run_type, log_prefix, motion_command, source_scripts, input_file=None,
+        requested_layers=None, perimeter_only=False):
+    """Wrap a motion command with a unique log and report-artifact archive step."""
+    archive_parts = [
+        shlex.quote(REPORT_ARCHIVER),
+        '--run-id "$run_stamp"',
+        f"--run-type {shlex.quote(run_type)}",
+        '--exit-code "$rc"',
+        '--started-at "$run_started"',
+        '--log "$run_log"',
+    ]
+    for source_script in source_scripts:
+        archive_parts.append(f"--source-script {shlex.quote(source_script)}")
+    if input_file:
+        archive_parts.append(f"--input-file {shlex.quote(input_file)}")
+    if requested_layers is not None:
+        archive_parts.append(f"--requested-layers {int(requested_layers)}")
+    if perimeter_only:
+        archive_parts.append("--perimeter-only")
+    archive_command = " ".join(archive_parts)
+
+    return (
+        "set -o pipefail; "
+        'run_stamp=$(date +%Y%m%d_%H%M%S); '
+        'run_started=$(date +%s.%N); '
+        f'mkdir -p {shlex.quote(os.path.join(HOME, "run_logs"))}; '
+        f'run_log={shlex.quote(os.path.join(HOME, "run_logs"))}/'
+        f'{shlex.quote(log_prefix)}_$run_stamp.txt; '
+        "{ " + motion_command + '; } 2>&1 | tee "$run_log"; '
+        'rc=$?; '
+        + archive_command
+        + '; archive_rc=$?; '
+        'if [ "$archive_rc" -ne 0 ]; then '
+        'echo "[archive] report archive failed with status $archive_rc"; '
+        'if [ "$rc" -eq 0 ]; then rc=$archive_rc; fi; '
+        'fi; '
+        'exit "$rc"'
+    )
 
 COMMANDS = [
     {
@@ -212,42 +254,52 @@ COMMANDS = [
     },
     {
         "label": "Run Stacking",
-        "description": "평면 레이어 모션 스크립트 실행. 로그: ~/run_logs/",
+        "description": "평면 레이어 모션 실행. CSV·PNG·로그·설정을 보고서 폴더에 자동 보관.",
         "title": "Run Stacking",
-        "command": (
-            f'set -o pipefail && mkdir -p "{HOME}/run_logs" && '
-            f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/planar_layer_motion.py '
-            f'2>&1 | tee "{HOME}/run_logs/stacking_$(date +%Y%m%d_%H%M%S).txt"; '
-            f'rc=$?; "{HOME}/experiment_records/archive_run_outputs.sh" >/dev/null 2>&1; exit $rc'
+        "command": _report_run_command(
+            "stacking",
+            "stacking",
+            f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/planar_layer_motion.py',
+            [f"{HOME}/cubemars_ros2_control/scripts/planar_layer_motion.py"],
         ),
     },
     {
         "label": "STL 궤적(테스트)",
         "description": "별 도형 슬라이스 후 1층 외곽선만 로봇으로 궤적 실행 (익스트루더 X). 처음 확인용. 로그: ~/run_logs/",
         "title": "STL 궤적 테스트 (별/1층 외곽선)",
-        "command": (
-            f'set -o pipefail && mkdir -p "{HOME}/run_logs" && '
+        "command": _report_run_command(
+            "stl_test",
+            "stl_test",
             f'cd "{HOME}/robot_mini_slicer" && python3 slice_cli.py --shape star --fit 45 '
             f'-o output/star_fit45.json && cd "{HOME}/cubemars_ros2_control" && '
             f'python3 scripts/toolpath_layer_motion.py '
             f'--toolpath "{HOME}/robot_mini_slicer/output/star_fit45.json" '
-            f'--max-layers 1 --perimeter-only '
-            f'2>&1 | tee "{HOME}/run_logs/stl_test_$(date +%Y%m%d_%H%M%S).txt"; '
-            f'rc=$?; "{HOME}/experiment_records/archive_run_outputs.sh" >/dev/null 2>&1; exit $rc'
+            f'--max-layers 1 --perimeter-only',
+            [
+                f"{HOME}/cubemars_ros2_control/scripts/toolpath_layer_motion.py",
+                f"{HOME}/cubemars_ros2_control/scripts/planar_layer_motion.py",
+            ],
+            input_file=f"{HOME}/robot_mini_slicer/output/star_fit45.json",
+            requested_layers=1,
+            perimeter_only=True,
         ),
     },
     {
         "label": "STL 궤적(전체)",
         "description": "별 도형 슬라이스 후 전체 층(외곽선+인필) 로봇으로 궤적 실행 (익스트루더 X). 로그: ~/run_logs/",
         "title": "STL 궤적 전체 (별/전층 인필포함)",
-        "command": (
-            f'set -o pipefail && mkdir -p "{HOME}/run_logs" && '
+        "command": _report_run_command(
+            "stl_full",
+            "stl_full",
             f'cd "{HOME}/robot_mini_slicer" && python3 slice_cli.py --shape star --fit 45 '
             f'-o output/star_fit45.json && cd "{HOME}/cubemars_ros2_control" && '
             f'python3 scripts/toolpath_layer_motion.py '
-            f'--toolpath "{HOME}/robot_mini_slicer/output/star_fit45.json" '
-            f'2>&1 | tee "{HOME}/run_logs/stl_full_$(date +%Y%m%d_%H%M%S).txt"; '
-            f'rc=$?; "{HOME}/experiment_records/archive_run_outputs.sh" >/dev/null 2>&1; exit $rc'
+            f'--toolpath "{HOME}/robot_mini_slicer/output/star_fit45.json"',
+            [
+                f"{HOME}/cubemars_ros2_control/scripts/toolpath_layer_motion.py",
+                f"{HOME}/cubemars_ros2_control/scripts/planar_layer_motion.py",
+            ],
+            input_file=f"{HOME}/robot_mini_slicer/output/star_fit45.json",
         ),
     },
     {
