@@ -323,6 +323,14 @@ COMMANDS = [
         "command": "__jog__",
     },
     {
+        "label": "Extruder 키보드",
+        "description": "터미널에서 키보드로 압출 모터 조작.\n"
+                       "스페이스=즉시정지, s=시작, ↑↓=레이트 ±50, →←=±200, q=종료.\n"
+                       "프린팅 중 비드 보면서 손으로 맞출 때.",
+        "title": "Extruder 키보드",
+        "command": f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/extruder_keyboard.py',
+    },
+    {
         "label": "Logging GUI",
         "description": "CAN CSV 로깅 ON/OFF 패널 열기.",
         "title": "Logging GUI",
@@ -367,7 +375,8 @@ NODE_CHECKS = {
     "Extruder Node": "/extruder_serial_node",
 }
 
-TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI", "Joint States"}
+TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI",
+                     "Extruder 키보드", "Joint States"}
 
 STOP_PATTERNS = {
     "Robot Launch": "ros2 launch my_robot_ros2_control my_robot.launch.py",
@@ -476,7 +485,7 @@ WORKFLOW = [
     {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "Teach Bed", "Teach Bed 4-Point", "Teach Bed 2-Point", "Teach Bed (Joints)", "Bed 표시 (RViz)"]},
     {"section": "4. 실행", "items": ["Run Stacking", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
-    {"section": "6. Logging", "items": ["Extruder GUI", "Logging GUI", "CAN Logging Status", "모터 상태"]},
+    {"section": "6. Logging", "items": ["Extruder GUI", "Extruder 키보드", "Logging GUI", "CAN Logging Status", "모터 상태"]},
 ]
 
 COMMAND_BY_LABEL = {item["label"]: item for item in COMMANDS}
