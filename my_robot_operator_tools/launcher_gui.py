@@ -1362,7 +1362,31 @@ class LauncherGui:
         bw = canvas.create_window((0, 0), window=bf, anchor="nw")
         canvas.configure(yscrollcommand=vsb.set)
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure(bw, width=e.width))
-        canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"))
+        # 휠 스크롤. <MouseWheel>은 Windows/macOS 전용이고 X11은 Button-4/5로 온다 —
+        # 그래서 리눅스에서 휠이 아예 안 먹었다 (2026-08-06).
+        # bind_all로 받되, 포인터가 이 캔버스 안(자식 버튼 포함)일 때만 처리한다.
+        # 안 그러면 다른 창(조그·교시)의 휠까지 여기로 끌어온다.
+        def _wheel(event):
+            w = event.widget
+            for _ in range(40):          # 위젯 계층을 타고 올라가며 확인
+                if w is canvas:
+                    break
+                w = getattr(w, "master", None)
+                if w is None:
+                    return
+            else:
+                return
+            if event.num == 4:
+                step = -1
+            elif event.num == 5:
+                step = 1
+            else:
+                step = -1 if event.delta > 0 else 1
+            canvas.yview_scroll(step, "units")
+
+        canvas.bind_all("<MouseWheel>", _wheel)   # Windows / macOS
+        canvas.bind_all("<Button-4>", _wheel)     # X11 위로
+        canvas.bind_all("<Button-5>", _wheel)     # X11 아래로
         canvas.pack(side="left", fill="both", expand=True)
         vsb.pack(side="right", fill="y")
 
