@@ -616,10 +616,11 @@ class TeachBed2PointWindow:
         self.width_var = tk.DoubleVar(value=70.0)      # mm
         self.flip_var = tk.BooleanVar(value=False)
         # 짚을 수 있는 곳이 진짜 프린팅 면이 아닐 때의 보정 (mm, 베드좌표).
-        # 높이 −30 = 짚은 곳보다 3cm 아래가 실제 면. 2026-08-06 현장 조건.
-        self.off_u_var = tk.DoubleVar(value=0.0)
+        # 2026-08-06 현장 실측: 짚는 지점은 실제 플레이트보다 안쪽(왼쪽)으로 30mm,
+        # 높이로 5mm 위. u 음수 = 합성하는 왼쪽 방향으로 들어간다.
+        self.off_u_var = tk.DoubleVar(value=-30.0)
         self.off_v_var = tk.DoubleVar(value=0.0)
-        self.off_n_var = tk.DoubleVar(value=-30.0)
+        self.off_n_var = tk.DoubleVar(value=-5.0)
         self.status_var = tk.StringVar(value="우앞부터 짚고 저장하세요.")
         self.captured = {}          # key -> (xyz, quat)
         self.point_vars = {key: tk.StringVar(value=f"{label}: 미저장")
