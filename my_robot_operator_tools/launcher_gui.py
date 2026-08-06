@@ -324,9 +324,9 @@ COMMANDS = [
     },
     {
         "label": "Extruder 키보드",
-        "description": "터미널에서 키보드로 압출 모터 조작.\n"
-                       "스페이스=즉시정지, s=시작, ↑↓=레이트 ±50, →←=±200, q=종료.\n"
-                       "프린팅 중 비드 보면서 손으로 맞출 때.",
+        "description": "터미널에서 키보드로 압출 모터 조작 (프린팅 중 손으로).\n"
+                       "→ 압출   스페이스 정지   ← 역방향   ↑↓ 속도±50   q 종료\n"
+                       "Run Stacking과 같이 쓰려면 bed_config의 extruder.enabled=false.",
         "title": "Extruder 키보드",
         "command": f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/extruder_keyboard.py',
     },
