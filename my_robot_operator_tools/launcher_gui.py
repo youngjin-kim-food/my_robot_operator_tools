@@ -160,9 +160,11 @@ COMMANDS = [
     },
     {
         "label": "Robot Launch",
-        "description": "로봇 Bringup 시작. 홀센서 제거됨(2026-07-15) — 호밍 없이 바로 READY.",
+        "description": "로봇 Bringup 시작. 홀센서 제거됨(2026-07-15) — 호밍 없이 바로 READY.\n"
+                       "RViz는 안 뜬다(gui:=false). 필요하면 gui:=true로 직접 실행.",
         "title": "Robot Launch",
-        "command": "ros2 launch my_robot_ros2_control my_robot.launch.py use_hall_homing:=false",
+        "command": ("ros2 launch my_robot_ros2_control my_robot.launch.py "
+                    "use_hall_homing:=false gui:=false"),
     },
     {
         "label": "Robot Launch 100Hz",
@@ -170,7 +172,8 @@ COMMANDS = [
         "title": "Robot Launch 100Hz",
         "command": (
             "ros2 launch my_robot_ros2_control my_robot.launch.py "
-            "use_hall_homing:=false trajectory_command_rate_hz:=100.0"
+            "use_hall_homing:=false gui:=false "
+            "trajectory_command_rate_hz:=100.0"
         ),
     },
     {
@@ -179,7 +182,8 @@ COMMANDS = [
         "title": "Robot Launch 50Hz",
         "command": (
             "ros2 launch my_robot_ros2_control my_robot.launch.py "
-            "use_hall_homing:=false trajectory_command_rate_hz:=50.0"
+            "use_hall_homing:=false gui:=false "
+            "trajectory_command_rate_hz:=50.0"
         ),
     },
     {
@@ -188,7 +192,8 @@ COMMANDS = [
         "title": "Robot Launch 20Hz",
         "command": (
             "ros2 launch my_robot_ros2_control my_robot.launch.py "
-            "use_hall_homing:=false trajectory_command_rate_hz:=20.0"
+            "use_hall_homing:=false gui:=false "
+            "trajectory_command_rate_hz:=20.0"
         ),
     },
     {
