@@ -558,8 +558,13 @@ class TeachBed2PointWindow:
         self.win.geometry("760x560")
         self.win.configure(bg=BG_DARK)
 
-        self.width_var = tk.DoubleVar(value=30.0)      # mm
+        self.width_var = tk.DoubleVar(value=70.0)      # mm
         self.flip_var = tk.BooleanVar(value=False)
+        # 짚을 수 있는 곳이 진짜 프린팅 면이 아닐 때의 보정 (mm, 베드좌표).
+        # 높이 −30 = 짚은 곳보다 3cm 아래가 실제 면. 2026-08-06 현장 조건.
+        self.off_u_var = tk.DoubleVar(value=0.0)
+        self.off_v_var = tk.DoubleVar(value=0.0)
+        self.off_n_var = tk.DoubleVar(value=-30.0)
         self.status_var = tk.StringVar(value="우앞부터 짚고 저장하세요.")
         self.captured = {}          # key -> (xyz, quat)
         self.point_vars = {key: tk.StringVar(value=f"{label}: 미저장")
@@ -585,8 +590,23 @@ class TeachBed2PointWindow:
         ttk.Spinbox(ctrl, from_=5.0, to=300.0, increment=1.0,
                     textvariable=self.width_var, width=7).pack(side="left", padx=4)
         tk.Label(ctrl, text="mm", fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
-        ttk.Checkbutton(ctrl, text="왼쪽 방향 반전 (--flip-u)",
+        ttk.Checkbutton(ctrl, text="왼쪽 방향 반전",
                         variable=self.flip_var).pack(side="left", padx=(16, 0))
+
+        # 짚는 곳이 실제 프린팅 면이 아닐 때
+        off = tk.Frame(frame, bg=BG_DARK)
+        off.pack(fill="x", pady=(0, 8))
+        tk.Label(off, text="짚은 점 → 실제 면 오프셋:", fg=TEXT, bg=BG_DARK,
+                 font=("Sans", 10)).pack(side="left")
+        for label, var in (("가로 u", self.off_u_var),
+                           ("세로 v", self.off_v_var),
+                           ("높이", self.off_n_var)):
+            tk.Label(off, text=f"  {label}", fg=TEXT_DIM, bg=BG_DARK,
+                     font=("Sans", 9)).pack(side="left")
+            ttk.Spinbox(off, from_=-200.0, to=200.0, increment=1.0,
+                        textvariable=var, width=6).pack(side="left", padx=2)
+        tk.Label(off, text="mm  (높이 음수 = 짚은 곳보다 아래)", fg=TEXT_DIM,
+                 bg=BG_DARK, font=("Sans", 9)).pack(side="left", padx=(6, 0))
 
         # 점 저장
         panel_border = tk.Frame(frame, bg=BORDER)
@@ -651,8 +671,11 @@ class TeachBed2PointWindow:
             return
         try:
             width_m = float(self.width_var.get()) / 1000.0
+            off_u = float(self.off_u_var.get()) / 1000.0
+            off_v = float(self.off_v_var.get()) / 1000.0
+            off_n = float(self.off_n_var.get()) / 1000.0
         except (tk.TclError, ValueError):
-            self.status_var.set("가로폭이 숫자가 아닙니다.")
+            self.status_var.set("폭/오프셋이 숫자가 아닙니다.")
             return
         if width_m <= 0.0:
             self.status_var.set("가로폭은 0보다 커야 합니다.")
@@ -669,6 +692,9 @@ class TeachBed2PointWindow:
             f"--front-right={fr[0]:.6f},{fr[1]:.6f},{fr[2]:.6f}",
             f"--back-right={br[0]:.6f},{br[1]:.6f},{br[2]:.6f}",
             f"--quat={quat[0]:.6f},{quat[1]:.6f},{quat[2]:.6f},{quat[3]:.6f}",
+            f"--offset-u={off_u:.6f}",
+            f"--offset-v={off_v:.6f}",
+            f"--offset-n={off_n:.6f}",
         ]
         if self.flip_var.get():
             cmd.append("--flip-u")
