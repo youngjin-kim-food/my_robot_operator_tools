@@ -197,6 +197,14 @@ COMMANDS = [
         "command": f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/teach_bed_four_points.py',
     },
     {
+        "label": "Teach Bed 2-Point",
+        "description": "우앞·우뒤 2점만 실측하고 가로폭은 입력값으로 합성.\n"
+                       "플레이트가 높아 4점을 못 짚을 때. 폭은 터미널에서 mm로 물어봄.\n"
+                       "로봇을 안 움직이므로 Bed Free 없이 조그로 교시 가능.",
+        "title": "Teach Bed 2-Point",
+        "command": f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/teach_bed_two_points.py',
+    },
+    {
         "label": "Teach Bed (Joints)",
         "description": "bed_config.yaml의 조인트 각도로 이동 후 TCP 위치 자동 저장.",
         "title": "Teach Bed (Joints)",
@@ -399,7 +407,7 @@ WORKFLOW = [
         ],
     },
     {"section": "2. Planning", "items": ["MoveIt Launch"]},
-    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "Teach Bed", "Teach Bed 4-Point", "Teach Bed (Joints)"]},
+    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "Teach Bed", "Teach Bed 4-Point", "Teach Bed 2-Point", "Teach Bed (Joints)"]},
     {"section": "4. 실행", "items": ["Run Stacking", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
     {"section": "6. Logging", "items": ["Extruder GUI", "Logging GUI", "CAN Logging Status", "모터 상태"]},
@@ -1648,6 +1656,7 @@ class LauncherGui:
         self._set_button_state("Bed Free OFF", "normal" if robot_ok else "disabled")
         self._set_button_state("Teach Bed", "normal" if robot_ok else "disabled")
         self._set_button_state("Teach Bed 4-Point", "normal" if robot_ok else "disabled")
+        self._set_button_state("Teach Bed 2-Point", "normal" if robot_ok else "disabled")
         self._set_button_state("Teach Bed (Joints)", "normal" if robot_ok else "disabled")
         ha = home_zero_active()
         self.buttons["Run Stacking"].configure(
