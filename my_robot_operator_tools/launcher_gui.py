@@ -1345,6 +1345,7 @@ class LauncherGui:
         self._tcp_fk_pending = False
         self._bed_frame_cache = None
         self._bed_frame_mtime = None
+        self._tcp_bed_xyz = None
         self._jog_window = None
         self._teach2p_window = None
         # Robot Launch 시 CAN CSV 로깅 자동 시작 여부 (기본 OFF — 로그가 수 GB로 커짐)
@@ -1604,7 +1605,9 @@ class LauncherGui:
         tk.Label(panel, textvariable=self.tcp_status_var, fg=TEXT_DIM, bg=BG_PANEL,
                  font=("Sans", 9)).pack(anchor="w")
         tk.Label(panel, textvariable=self.tcp_age_var, fg=TEXT_DIM, bg=BG_PANEL,
-                 font=("Sans", 8)).pack(anchor="w", pady=(2, 12))
+                 font=("Sans", 8)).pack(anchor="w", pady=(2, 10))
+
+        self._add_bed_view(panel)
 
         tk.Label(panel, text="base_link", fg=MINT, bg=BG_PANEL,
                  font=("Sans", 9, "bold")).pack(anchor="w")
@@ -1623,6 +1626,116 @@ class LauncherGui:
         _btn(actions, "TCP 갱신", self.update_tcp_live, font=("Sans", 9)).pack(side="left")
         _btn(actions, "Bed축 다시읽기", self.reload_bed_frame,
              font=("Sans", 9)).pack(side="left", padx=(6, 0))
+
+    # ── 베드 아이소메트릭 뷰 ──
+    # RViz를 안 띄우기로 했으므로(2026-08-06) 베드가 어디 있고 노즐이 그 위
+    # 어디에 떠 있는지를 볼 방법이 숫자밖에 없었다. 진짜 3D 엔진은 필요 없다 —
+    # 사각형 네 점과 TCP 한 점을 아이소메트릭으로 투영하면 된다.
+
+    BED_VIEW_W = 300
+    BED_VIEW_H = 210
+    _ISO_COS = math.cos(math.radians(30.0))
+    _ISO_SIN = math.sin(math.radians(30.0))
+
+    def _add_bed_view(self, parent):
+        self.bed_canvas = tk.Canvas(parent, width=self.BED_VIEW_W, height=self.BED_VIEW_H,
+                                    bg=BG_DARK, highlightthickness=1,
+                                    highlightbackground=BORDER, bd=0)
+        self.bed_canvas.pack(fill="x", pady=(0, 10))
+        self.bed_canvas.bind("<Configure>", lambda e: self._redraw_bed_view())
+        self._redraw_bed_view()
+
+    def _iso(self, u, v, n, scale, cx, cy):
+        """베드 좌표(m) -> 캔버스 픽셀. n은 위로 올라간다."""
+        return (cx + (u - v) * self._ISO_COS * scale,
+                cy + (u + v) * self._ISO_SIN * scale - n * scale)
+
+    def _redraw_bed_view(self):
+        c = getattr(self, "bed_canvas", None)
+        if c is None:
+            return
+        c.delete("all")
+        w = c.winfo_width() or self.BED_VIEW_W
+        h = c.winfo_height() or self.BED_VIEW_H
+
+        frame = self._load_bed_frame()
+        if not frame:
+            c.create_text(w / 2, h / 2, text="베드 교시 없음", fill=TEXT_DIM,
+                          font=("Sans", 10))
+            return
+
+        bw, bh = frame["width"], frame["height"]
+        # 사각형이 캔버스에 꽉 차도록 배율을 잡는다 (위쪽에 높이 표시 여유를 둔다)
+        span_x = (bw + bh) * self._ISO_COS
+        span_y = (bw + bh) * self._ISO_SIN
+        scale = min((w - 60) / max(span_x, 1e-6), (h - 70) / max(span_y, 1e-6))
+        cx, cy = w / 2 + (bh - bw) * self._ISO_COS * scale / 2, h / 2 + 14
+
+        def P(u, v, n=0.0):
+            return self._iso(u - bw / 2, v - bh / 2, n, scale, cx, cy)
+
+        # 바닥 격자 (10mm 간격) — 크기 감각을 준다
+        step = 0.01
+        k = step
+        while k < bw:
+            c.create_line(*P(k, 0), *P(k, bh), fill="#1b2a25")
+            k += step
+        k = step
+        while k < bh:
+            c.create_line(*P(0, k), *P(bw, k), fill="#1b2a25")
+            k += step
+
+        corners = [(0, 0), (bw, 0), (bw, bh), (0, bh)]
+        pts = [P(u, v) for u, v in corners]
+        c.create_polygon(*[x for p in pts for x in p], fill="#14201c",
+                         outline=MINT, width=2)
+
+        # u / v 축 화살표
+        c.create_line(*P(0, 0), *P(bw * 0.42, 0), fill="#f87171", width=2, arrow="last")
+        c.create_text(*P(bw * 0.5, -0.006), text="u", fill="#f87171", font=("Sans", 9, "bold"))
+        c.create_line(*P(0, 0), *P(0, bh * 0.42), fill=GREEN, width=2, arrow="last")
+        c.create_text(*P(-0.006, bh * 0.5), text="v", fill=GREEN, font=("Sans", 9, "bold"))
+
+        # 모서리 점 — 실측=초록 / 합성=주황 (2점 교시에서 어느 쪽이 만들어낸
+        # 변인지 눈으로 구분하려는 것)
+        corner_names = ["좌앞", "우앞", "우뒤", "좌뒤"]
+        measured_names = {"front_right": 1, "back_right": 2,
+                          "front_left": 0, "back_left": 3}
+        measured_idx = {measured_names[m] for m in frame["measured"]
+                        if m in measured_names}
+        for i, (px, py) in enumerate(pts):
+            real = (i in measured_idx) if measured_idx else True
+            col = GREEN if real else AMBER
+            c.create_oval(px - 4, py - 4, px + 4, py + 4, fill=col, outline="")
+            c.create_text(px, py - 12, text=corner_names[i], fill=col,
+                          font=("Sans", 8))
+
+        # 치수
+        c.create_text(8, h - 22, anchor="w", fill=TEXT_DIM, font=("Sans", 8),
+                      text=f"{bw*1000:.0f} × {bh*1000:.0f} mm   {frame['method']}")
+        if measured_idx and len(measured_idx) < 4:
+            c.create_text(8, h - 9, anchor="w", fill=AMBER, font=("Sans", 8),
+                          text=f"● 실측 {len(measured_idx)}점 / ● 합성 {4-len(measured_idx)}점")
+
+        # TCP
+        bed_xyz = getattr(self, "_tcp_bed_xyz", None)
+        if bed_xyz is None:
+            c.create_text(w - 8, h - 9, anchor="e", text="TCP --", fill=TEXT_DIM,
+                          font=("Sans", 8))
+            return
+        tu, tv, tn = bed_xyz
+        foot = P(tu, tv, 0.0)
+        tip = P(tu, tv, tn)
+        inside = 0.0 <= tu <= bw and 0.0 <= tv <= bh
+        col = MINT if inside else RED
+        # 바닥 그림자 + 수직선 + 노즐 점. "지금 몇 mm 떠 있나"가 이 선 길이다.
+        c.create_oval(foot[0] - 5, foot[1] - 2.5, foot[0] + 5, foot[1] + 2.5,
+                      outline="#3a5a4e")
+        c.create_line(*foot, *tip, fill=col, width=1, dash=(2, 2))
+        c.create_oval(tip[0] - 5, tip[1] - 5, tip[0] + 5, tip[1] + 5,
+                      fill=col, outline=BG_DARK, width=1)
+        c.create_text(w - 8, h - 9, anchor="e", fill=col, font=("Sans", 9, "bold"),
+                      text=f"높이 {tn*1000:+.1f} mm" + ("" if inside else "  ⚠ 판 밖"))
 
     def _add_tcp_value_row(self, parent, var):
         tk.Label(parent, textvariable=var, fg=TEXT, bg=BG_PANEL,
@@ -1668,6 +1781,7 @@ class LauncherGui:
     def reload_bed_frame(self):
         self._bed_frame_cache = None
         self._bed_frame_mtime = None
+        self._redraw_bed_view()
         self.status_var.set("Bed frame 다시 읽기 요청됨")
         self.update_tcp_live()
 
@@ -1698,11 +1812,25 @@ class LauncherGui:
         except (TypeError, ValueError, IndexError):
             return None
 
+        def _f(value, default):
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return default
+
+        # 그림에 필요한 것들. 실측/합성 구분은 2점 교시에서 "합성된 쪽이 진짜
+        # 베드 안쪽인가"를 눈으로 보려는 것이다 (bed_markers.py와 같은 규칙).
+        measured = cal.get("measured_points") or {}
         frame = {
             "origin": origin,
             "axis_u": _unit_vec(source.get("axis_u"), [1.0, 0.0, 0.0]),
             "axis_v": _unit_vec(source.get("axis_v"), [0.0, 1.0, 0.0]),
             "normal": _unit_vec(source.get("normal"), [0.0, 0.0, 1.0]),
+            "width": _f(source.get("physical_width"), 0.07),
+            "height": _f(source.get("physical_height"), 0.11),
+            "method": str(cal.get("method") or "?"),
+            "measured": sorted(measured.keys()),
+            "updated_at": str(cal.get("updated_at") or ""),
         }
         self._bed_frame_cache = frame
         self._bed_frame_mtime = mtime
@@ -1751,6 +1879,7 @@ class LauncherGui:
 
         frame = self._load_bed_frame()
         if frame is None:
+            self._tcp_bed_xyz = None
             for axis, var in zip(("X", "Y", "Z"), self.tcp_bed_vars):
                 var.set(f"{axis}:       -- mm")
         else:
@@ -1760,8 +1889,10 @@ class LauncherGui:
                 _dot3(rel, frame["axis_v"]),
                 _dot3(rel, frame["normal"]),
             ]
+            self._tcp_bed_xyz = bed_xyz
             for axis, value, var in zip(("X", "Y", "Z"), bed_xyz, self.tcp_bed_vars):
                 var.set(f"{axis}: {value * 1000.0:8.2f} mm")
+        self._redraw_bed_view()
 
         age = time.time() - self.last_joint_state_time
         self.tcp_age_var.set(f"Joint age: {age:.2f}s")
