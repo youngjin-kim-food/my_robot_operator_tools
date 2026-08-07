@@ -48,6 +48,9 @@ GREEN = "#34d399"
 RED = "#ef4444"
 AMBER = "#f59e0b"
 
+# 작업 흐름 버튼 격자의 열 수. 창이 좁으면 2로, 넓으면 4로 올리면 된다.
+GRID_COLUMNS = 3
+
 BTN_BG = "#152420"
 BTN_HOVER = "#1e3a30"
 STOP_BG = "#2a1212"
@@ -575,6 +578,64 @@ def terminal_command(title, command):
 
 # (삭제됨) run_sourced_probe — `bash -lc "source ...; ros2 node list"`를 동기로 돌리던 상태 조회.
 # 한 번에 0.6~1.0초가 걸려 GUI가 계속 멈췄다. 이제 live_nodes()가 그래프를 직접 본다.
+
+
+# ── 툴팁 ──
+# 버튼 설명을 한 줄씩 옆에 깔면 세로로 3~4화면이 된다. 격자로 바꾸면서
+# 설명을 여기로 내렸다 — 정보는 그대로 있고 평소엔 자리를 안 차지한다.
+
+TOOLTIP_DELAY_MS = 450
+TOOLTIP_BG = "#1b2b26"
+
+
+class Tooltip:
+    def __init__(self, widget, text, delay=TOOLTIP_DELAY_MS):
+        self.widget = widget
+        self.text = text
+        self.delay = delay
+        self._after = None
+        self._win = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        # 버튼을 누르면 창이 뜨고 포인터가 그쪽으로 가서 <Leave>를 못 받는다.
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule(self, _event=None):
+        self._cancel()
+        self._after = self.widget.after(self.delay, self._show)
+
+    def _cancel(self):
+        if self._after is not None:
+            try:
+                self.widget.after_cancel(self._after)
+            except Exception:
+                pass
+            self._after = None
+
+    def _show(self):
+        if self._win is not None or not self.text:
+            return
+        try:
+            x = self.widget.winfo_rootx() + 12
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        except Exception:
+            return
+        self._win = tk.Toplevel(self.widget)
+        self._win.wm_overrideredirect(True)
+        self._win.wm_geometry(f"+{x}+{y}")
+        self._win.configure(bg=BORDER)
+        tk.Label(self._win, text=self.text, justify="left", anchor="w",
+                 bg=TOOLTIP_BG, fg=TEXT, font=("Sans", 9),
+                 padx=10, pady=7, wraplength=460).pack(padx=1, pady=1)
+
+    def _hide(self, _event=None):
+        self._cancel()
+        if self._win is not None:
+            try:
+                self._win.destroy()
+            except Exception:
+                pass
+            self._win = None
 
 
 # ── Styled tk.Button factory ──
@@ -1443,8 +1504,7 @@ class LauncherGui:
             tk.Label(sec, text="●", fg=MINT, bg=BG_DARK, font=("Sans", 8)).pack(side="left")
             tk.Label(sec, text=f"  {group['section']}", fg=MINT, bg=BG_DARK,
                      font=("Sans", 11, "bold")).pack(side="left")
-            for label in group["items"]:
-                self._add_button_row(bf, COMMAND_BY_LABEL[label])
+            self._add_button_grid(bf, group["items"])
 
         self._add_tcp_live_panel(right_col)
 
@@ -1568,26 +1628,36 @@ class LauncherGui:
         tk.Label(parent, textvariable=var, fg=TEXT, bg=BG_PANEL,
                  font=("Monospace", 15, "bold"), anchor="e").pack(fill="x", pady=2)
 
-    # ── 작업 흐름 버튼 행 ──
+    # ── 작업 흐름 버튼 격자 ──
 
-    def _add_button_row(self, bf, item):
-        row = tk.Frame(bf, bg=BG_DARK)
-        row.pack(fill="x", pady=2, padx=8)
+    def _add_button_grid(self, bf, labels):
+        """버튼을 GRID_COLUMNS 열 격자로 깐다.
 
-        button = _btn(row, item["label"], lambda i=item: self.launch(i), width=22)
-        button.pack(side="left")
-        self.buttons[item["label"]] = button
+        예전에는 한 줄에 [버튼][정지][설명글] 이었는데, 명령이 30개라 세로로
+        3~4화면이 됐다. 설명은 툴팁으로 내리고 격자로 바꿔서 한 화면에 담는다.
+        (2026-08-07)
+        """
+        grid = tk.Frame(bf, bg=BG_DARK)
+        grid.pack(fill="x", padx=8, pady=(2, 0))
+        for c in range(GRID_COLUMNS):
+            grid.columnconfigure(c, weight=1, uniform="cmd")
 
-        wl = 340
-        if item["label"] in STOPPABLE_LABELS:
-            sb = _stop_btn(row, "정지", lambda i=item: self.stop(i), width=6)
-            sb.pack(side="left", padx=(6, 0))
-            self.stop_buttons[item["label"]] = sb
-            wl = 280
+        for i, label in enumerate(labels):
+            item = COMMAND_BY_LABEL[label]
+            cell = tk.Frame(grid, bg=BG_DARK)
+            cell.grid(row=i // GRID_COLUMNS, column=i % GRID_COLUMNS,
+                      sticky="ew", padx=3, pady=3)
 
-        tk.Label(row, text=item["description"], wraplength=wl, justify="left",
-                 fg=TEXT_DIM, bg=BG_DARK, anchor="w", font=("Sans", 9)).pack(
-            side="left", padx=(12, 0), fill="x", expand=True)
+            button = _btn(cell, label, lambda it=item: self.launch(it))
+            button.pack(side="left", fill="x", expand=True)
+            self.buttons[label] = button
+            Tooltip(button, item["description"])
+
+            if label in STOPPABLE_LABELS:
+                sb = _stop_btn(cell, "■", lambda it=item: self.stop(it), width=3)
+                sb.pack(side="left", padx=(3, 0))
+                self.stop_buttons[label] = sb
+                Tooltip(sb, f"{label} 정지")
 
     def _current_robot_state(self):
         state = RobotState()
