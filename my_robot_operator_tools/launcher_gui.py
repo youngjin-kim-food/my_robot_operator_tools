@@ -663,7 +663,8 @@ def _stop_btn(parent, text, command, width=None):
         activeforeground="#fca5a5", font=("Sans", 9, "bold"),
         bd=0, relief="flat", cursor="hand2",
         highlightthickness=1, highlightbackground="#5f2020",
-        disabledforeground="#2a1515", padx=8, pady=4,
+        # 비활성 색이 배경과 거의 같으면 "■"가 안 보여서 빈 빨간 상자로 보인다.
+        disabledforeground="#6b3535", padx=8, pady=4,
     )
     if width:
         btn.configure(width=width)
@@ -1665,77 +1666,96 @@ class LauncherGui:
             return
 
         bw, bh = frame["width"], frame["height"]
-        # 사각형이 캔버스에 꽉 차도록 배율을 잡는다 (위쪽에 높이 표시 여유를 둔다)
-        span_x = (bw + bh) * self._ISO_COS
-        span_y = (bw + bh) * self._ISO_SIN
-        scale = min((w - 60) / max(span_x, 1e-6), (h - 70) / max(span_y, 1e-6))
-        cx, cy = w / 2 + (bh - bw) * self._ISO_COS * scale / 2, h / 2 + 14
+        corners = [(0.0, 0.0), (bw, 0.0), (bw, bh), (0.0, bh)]
+        bed_xyz = getattr(self, "_tcp_bed_xyz", None)
+
+        # 배율·중심은 "실제로 그릴 점들"의 경계상자로 잡는다. 폭·높이로 어림하면
+        # 모서리가 캔버스 밖으로 잘린다 (2026-08-07에 실제로 잘렸다).
+        # TCP가 판 밖에 있어도 보여야 하므로 그 점까지 포함시킨다.
+        raw = [self._iso(u, v, 0.0, 1.0, 0.0, 0.0) for u, v in corners]
+        if bed_xyz:
+            raw.append(self._iso(bed_xyz[0], bed_xyz[1], bed_xyz[2], 1.0, 0.0, 0.0))
+            raw.append(self._iso(bed_xyz[0], bed_xyz[1], 0.0, 1.0, 0.0, 0.0))
+        xs = [p[0] for p in raw]
+        ys = [p[1] for p in raw]
+        pad_x, pad_top, pad_bot = 34, 22, 34      # 모서리 이름표 / 아래 글자 자리
+        scale = min((w - 2 * pad_x) / max(max(xs) - min(xs), 1e-6),
+                    (h - pad_top - pad_bot) / max(max(ys) - min(ys), 1e-6))
+        cx = (w - (max(xs) + min(xs)) * scale) / 2
+        cy = pad_top - min(ys) * scale
 
         def P(u, v, n=0.0):
-            return self._iso(u - bw / 2, v - bh / 2, n, scale, cx, cy)
+            return self._iso(u, v, n, scale, cx, cy)
 
-        # 바닥 격자 (10mm 간격) — 크기 감각을 준다
+        pts = [P(u, v) for u, v in corners]
+        flat = [x for p in pts for x in p]
+        c.create_polygon(*flat, fill="#14201c", outline="")
+
+        # 10mm 격자 — 크기 감각을 준다. ⚠️ 반드시 채우기 **뒤에** 그린다.
+        # 앞에 그리면 폴리곤 fill이 덮어버려서 아예 안 보인다.
         step = 0.01
         k = step
-        while k < bw:
-            c.create_line(*P(k, 0), *P(k, bh), fill="#1b2a25")
+        while k < bw - 1e-9:
+            c.create_line(*P(k, 0.0), *P(k, bh), fill="#22362f")
             k += step
         k = step
-        while k < bh:
-            c.create_line(*P(0, k), *P(bw, k), fill="#1b2a25")
+        while k < bh - 1e-9:
+            c.create_line(*P(0.0, k), *P(bw, k), fill="#22362f")
             k += step
+        c.create_polygon(*flat, fill="", outline=MINT, width=2)
 
-        corners = [(0, 0), (bw, 0), (bw, bh), (0, bh)]
-        pts = [P(u, v) for u, v in corners]
-        c.create_polygon(*[x for p in pts for x in p], fill="#14201c",
-                         outline=MINT, width=2)
+        # u / v 축
+        c.create_line(*P(0, 0), *P(bw * 0.38, 0), fill="#f87171", width=2, arrow="last")
+        c.create_line(*P(0, 0), *P(0, bh * 0.30), fill=GREEN, width=2, arrow="last")
 
-        # u / v 축 화살표
-        c.create_line(*P(0, 0), *P(bw * 0.42, 0), fill="#f87171", width=2, arrow="last")
-        c.create_text(*P(bw * 0.5, -0.006), text="u", fill="#f87171", font=("Sans", 9, "bold"))
-        c.create_line(*P(0, 0), *P(0, bh * 0.42), fill=GREEN, width=2, arrow="last")
-        c.create_text(*P(-0.006, bh * 0.5), text="v", fill=GREEN, font=("Sans", 9, "bold"))
-
-        # 모서리 점 — 실측=초록 / 합성=주황 (2점 교시에서 어느 쪽이 만들어낸
-        # 변인지 눈으로 구분하려는 것)
+        # 모서리 점 — 실측=초록 / 합성=주황. 2점 교시에서 "합성한 쪽이 진짜 판
+        # 안쪽인가"를 눈으로 보려는 것이다 (bed_markers.py와 같은 규칙).
         corner_names = ["좌앞", "우앞", "우뒤", "좌뒤"]
-        measured_names = {"front_right": 1, "back_right": 2,
-                          "front_left": 0, "back_left": 3}
-        measured_idx = {measured_names[m] for m in frame["measured"]
-                        if m in measured_names}
+        idx_of = {"front_left": 0, "front_right": 1, "back_right": 2, "back_left": 3}
+        measured_idx = {idx_of[m] for m in frame["measured"] if m in idx_of}
+        mid_x = sum(p[0] for p in pts) / 4.0
+        mid_y = sum(p[1] for p in pts) / 4.0
         for i, (px, py) in enumerate(pts):
             real = (i in measured_idx) if measured_idx else True
             col = GREEN if real else AMBER
             c.create_oval(px - 4, py - 4, px + 4, py + 4, fill=col, outline="")
-            c.create_text(px, py - 12, text=corner_names[i], fill=col,
-                          font=("Sans", 8))
+            # 이름표는 중심 반대쪽으로 밀어낸다 — 안 그러면 변·다른 글자와 겹친다
+            dx, dy = px - mid_x, py - mid_y
+            norm = max((dx * dx + dy * dy) ** 0.5, 1e-6)
+            c.create_text(px + dx / norm * 15, py + dy / norm * 13,
+                          text=corner_names[i], fill=col, font=("Sans", 8))
 
-        # 치수
-        c.create_text(8, h - 22, anchor="w", fill=TEXT_DIM, font=("Sans", 8),
+        # 아래 정보줄
+        c.create_text(7, h - 21, anchor="w", fill=TEXT_DIM, font=("Sans", 8),
                       text=f"{bw*1000:.0f} × {bh*1000:.0f} mm   {frame['method']}")
         if measured_idx and len(measured_idx) < 4:
-            c.create_text(8, h - 9, anchor="w", fill=AMBER, font=("Sans", 8),
-                          text=f"● 실측 {len(measured_idx)}점 / ● 합성 {4-len(measured_idx)}점")
+            c.create_oval(9, h - 12, 15, h - 6, fill=GREEN, outline="")
+            c.create_text(19, h - 9, anchor="w", fill=TEXT_DIM, font=("Sans", 8),
+                          text=f"실측 {len(measured_idx)}")
+            c.create_oval(58, h - 12, 64, h - 6, fill=AMBER, outline="")
+            c.create_text(68, h - 9, anchor="w", fill=TEXT_DIM, font=("Sans", 8),
+                          text=f"합성 {4 - len(measured_idx)}")
 
-        # TCP
-        bed_xyz = getattr(self, "_tcp_bed_xyz", None)
         if bed_xyz is None:
-            c.create_text(w - 8, h - 9, anchor="e", text="TCP --", fill=TEXT_DIM,
+            c.create_text(w - 7, h - 9, anchor="e", text="TCP --", fill=TEXT_DIM,
                           font=("Sans", 8))
             return
+
         tu, tv, tn = bed_xyz
-        foot = P(tu, tv, 0.0)
-        tip = P(tu, tv, tn)
+        foot, tip = P(tu, tv, 0.0), P(tu, tv, tn)
         inside = 0.0 <= tu <= bw and 0.0 <= tv <= bh
         col = MINT if inside else RED
-        # 바닥 그림자 + 수직선 + 노즐 점. "지금 몇 mm 떠 있나"가 이 선 길이다.
+        # 바닥 그림자 + 수직 점선 + 노즐 점. 이 선 길이가 곧 "지금 몇 mm 떠 있나" 다.
         c.create_oval(foot[0] - 5, foot[1] - 2.5, foot[0] + 5, foot[1] + 2.5,
                       outline="#3a5a4e")
         c.create_line(*foot, *tip, fill=col, width=1, dash=(2, 2))
         c.create_oval(tip[0] - 5, tip[1] - 5, tip[0] + 5, tip[1] + 5,
                       fill=col, outline=BG_DARK, width=1)
-        c.create_text(w - 8, h - 9, anchor="e", fill=col, font=("Sans", 9, "bold"),
-                      text=f"높이 {tn*1000:+.1f} mm" + ("" if inside else "  ⚠ 판 밖"))
+        c.create_text(w - 7, h - 21, anchor="e", fill=col, font=("Sans", 9, "bold"),
+                      text=f"높이 {tn*1000:+.1f} mm")
+        if not inside:
+            c.create_text(w - 7, h - 9, anchor="e", fill=RED, font=("Sans", 8),
+                          text="⚠ 판 밖")
 
     def _add_tcp_value_row(self, parent, var):
         tk.Label(parent, textvariable=var, fg=TEXT, bg=BG_PANEL,
