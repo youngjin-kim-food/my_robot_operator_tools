@@ -347,6 +347,14 @@ COMMANDS = [
         "command": f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/teach_replay_path.py replay --interactive',
     },
     {
+        "label": "Extruder Launch",
+        "description": "압출기 브릿지 노드만 단독 실행 (로봇 없이 압출 시험할 때).\n"
+                       "Robot Launch를 하면 어차피 같이 뜨므로 그때는 필요 없다.\n"
+                       "포트는 udev 고정이름 /dev/extruder — 뽑았다 꽂아도 따라간다.",
+        "title": "Extruder Launch",
+        "command": "ros2 launch my_robot_ros2_control extruder.launch.py",
+    },
+    {
         "label": "Logging GUI",
         "description": "CAN CSV 로깅 ON/OFF 패널 열기.",
         "title": "Logging GUI",
@@ -389,10 +397,12 @@ NODE_CHECKS = {
     "Logging GUI": "/logging_gui",
     "Extruder GUI": "/extruder_gui",
     "Extruder Node": "/extruder_serial_node",
+    "Extruder Launch": "/extruder_serial_node",   # 두 번 누르면 "이미 실행 중"
 }
 
 TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI",
-                     "Extruder 키보드", "경로 녹화", "경로 재생", "Joint States"}
+                     "Extruder 키보드", "Extruder Launch",
+                     "경로 녹화", "경로 재생", "Joint States"}
 
 STOP_PATTERNS = {
     "Robot Launch": "ros2 launch my_robot_ros2_control my_robot.launch.py",
@@ -403,10 +413,12 @@ STOP_PATTERNS = {
     "Joint States": "ros2 topic echo /joint_states",
     "Logging GUI": "ros2 run my_robot_operator_tools logging_gui",
     "Extruder GUI": "ros2 run my_robot_operator_tools extruder_gui",
+    "Extruder Launch": "ros2 launch my_robot_ros2_control extruder.launch.py",
     "모터 상태": "python3 scripts/monitor_motor_status.py",
 }
 
-STOPPABLE_LABELS = {"Robot Launch", "MoveIt Launch", "Joint States", "Logging GUI", "Extruder GUI", "모터 상태"}
+STOPPABLE_LABELS = {"Robot Launch", "MoveIt Launch", "Joint States", "Logging GUI",
+                    "Extruder GUI", "Extruder Launch", "모터 상태"}
 
 RESET_PROCESS_PATTERNS = [
     "ros2 launch my_robot_ros2_control my_robot.launch.py",
@@ -501,7 +513,7 @@ WORKFLOW = [
     {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "Teach Bed", "Teach Bed 4-Point", "Teach Bed 2-Point", "Teach Bed (Joints)", "Bed 표시 (RViz)", "경로 녹화"]},
     {"section": "4. 실행", "items": ["Run Stacking", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
-    {"section": "6. Logging", "items": ["Extruder GUI", "Extruder 키보드", "Logging GUI", "CAN Logging Status", "모터 상태"]},
+    {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "Logging GUI", "CAN Logging Status", "모터 상태"]},
 ]
 
 COMMAND_BY_LABEL = {item["label"]: item for item in COMMANDS}
@@ -1952,6 +1964,10 @@ class LauncherGui:
         self.stop_buttons["Logging GUI"].configure(state="normal" if log_ok else "disabled")
         self.stop_buttons["Extruder GUI"].configure(state="normal" if ext_gui_ok else "disabled")
         self.stop_buttons["Joint States"].configure(state="normal" if js_ok else "disabled")
+        # 압출기 노드는 Robot Launch가 띄운 것일 수도 있다. 그때는 Robot Launch를
+        # 세워야 같이 내려가므로, 단독 실행 프로세스가 실제로 있을 때만 켠다.
+        self.stop_buttons["Extruder Launch"].configure(
+            state="normal" if process_running(STOP_PATTERNS["Extruder Launch"]) else "disabled")
 
         self.robot_ready_var.set("ON" if robot_ok else "OFF")
         self.moveit_ready_var.set("ON" if moveit_ok else "OFF")
@@ -2047,7 +2063,10 @@ class LauncherGui:
         if item["label"] == "모터 상태" and process_running(STOP_PATTERNS["모터 상태"]):
             self.status_var.set("이미 실행 중: 모터 상태"); return
         if item["label"] not in rl:
-            if not robot_ok and item["label"] not in {"Logging GUI", "Extruder GUI", "모터 상태"}:
+            # 로봇 없이도 되는 것들. Extruder Launch는 로봇을 못 쓸 때
+            # 압출만 따로 시험하려고 만든 버튼이라 여기 없으면 존재 의미가 없다.
+            if not robot_ok and item["label"] not in {"Logging GUI", "Extruder GUI",
+                                                      "Extruder Launch", "모터 상태"}:
                 self.status_var.set("Robot Launch를 먼저 실행하세요"); return
         # 로봇을 실제로 움직이는 것들 — Home Zero 중이면 막고, MoveIt을 요구한다.
         # 경로 재생은 높이 트림에 야코비안(=/compute_fk)이 필요해서 MoveIt이 있어야 한다.
