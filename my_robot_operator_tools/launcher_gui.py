@@ -524,6 +524,9 @@ JOINT_NAME_TO_IDX = {name: i for i, name in enumerate(JOINT_NAMES)}
 PLANNING_GROUP = "arm"
 BASE_LINK = "base_link"
 TCP_LINK = "tcp"
+# 베드 뷰에 팔을 그릴 때 쓰는 링크들. FK의 fk_link_names가 리스트를 받아서
+# 서비스 호출은 그대로 1번이다 — 링크를 더 넣어도 통신 비용이 안 는다.
+ARM_LINKS = ["link1_1", "link2_1", "link3_1", "link4_1", "link5_1", "link6_1", TCP_LINK]
 
 
 def ros_duration(seconds):
@@ -544,6 +547,14 @@ def _unit_vec(values, fallback):
 
 def _dot3(a, b):
     return float(a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
+
+
+def _to_bed(xyz, frame):
+    """base_link 좌표 -> 베드 좌표 (u, v, n)."""
+    rel = [xyz[i] - frame["origin"][i] for i in range(3)]
+    return (_dot3(rel, frame["axis_u"]),
+            _dot3(rel, frame["axis_v"]),
+            _dot3(rel, frame["normal"]))
 
 
 def build_shell_script(command):
@@ -1347,6 +1358,8 @@ class LauncherGui:
         self._bed_frame_cache = None
         self._bed_frame_mtime = None
         self._tcp_bed_xyz = None
+        self._arm_bed_pts = None
+        self.show_arm_var = tk.BooleanVar(value=False)
         self._jog_window = None
         self._teach2p_window = None
         # Robot Launch 시 CAN CSV 로깅 자동 시작 여부 (기본 OFF — 로그가 수 GB로 커짐)
@@ -1644,6 +1657,17 @@ class LauncherGui:
                                     highlightbackground=BORDER, bd=0)
         self.bed_canvas.pack(fill="x", pady=(0, 10))
         self.bed_canvas.bind("<Configure>", lambda e: self._redraw_bed_view())
+
+        # 팔은 218x358mm, 베드는 70x109mm다. 같이 그리면 베드가 화면의 30%로
+        # 줄어들어 mm 단위로 보기 어렵다 — 그래서 기본은 꺼둔다.
+        row = tk.Frame(parent, bg=BG_PANEL)
+        row.pack(fill="x", pady=(0, 8))
+        cb = tk.Checkbutton(row, text="로봇 팔 같이 보기", variable=self.show_arm_var,
+                            command=self._redraw_bed_view,
+                            fg=TEXT_DIM, bg=BG_PANEL, selectcolor=BG_DARK,
+                            activebackground=BG_PANEL, activeforeground=MINT,
+                            font=("Sans", 9), bd=0, highlightthickness=0)
+        cb.pack(side="left")
         self._redraw_bed_view()
 
     def _iso(self, u, v, n, scale, cx, cy):
@@ -1672,7 +1696,13 @@ class LauncherGui:
         # 배율·중심은 "실제로 그릴 점들"의 경계상자로 잡는다. 폭·높이로 어림하면
         # 모서리가 캔버스 밖으로 잘린다 (2026-08-07에 실제로 잘렸다).
         # TCP가 판 밖에 있어도 보여야 하므로 그 점까지 포함시킨다.
+        # getattr로 읽는다 — _add_bed_view가 UI 구성 중에 이 함수를 부르므로
+        # 속성이 아직 없을 수 있다 (있어야 정상이지만, 순서에 기대지 않는다).
+        show_arm = getattr(self, "show_arm_var", None)
+        arm = getattr(self, "_arm_bed_pts", None) if (show_arm and show_arm.get()) else None
         raw = [self._iso(u, v, 0.0, 1.0, 0.0, 0.0) for u, v in corners]
+        if arm:
+            raw += [self._iso(a[0], a[1], a[2], 1.0, 0.0, 0.0) for a in arm]
         if bed_xyz:
             raw.append(self._iso(bed_xyz[0], bed_xyz[1], bed_xyz[2], 1.0, 0.0, 0.0))
             raw.append(self._iso(bed_xyz[0], bed_xyz[1], 0.0, 1.0, 0.0, 0.0))
@@ -1735,6 +1765,19 @@ class LauncherGui:
             c.create_oval(58, h - 12, 64, h - 6, fill=AMBER, outline="")
             c.create_text(68, h - 9, anchor="w", fill=TEXT_DIM, font=("Sans", 8),
                           text=f"합성 {4 - len(measured_idx)}")
+
+        if arm and len(arm) >= 2:
+            # 어깨(base_link)부터 노즐까지 관절을 잇는다. 굵기를 뒤로 갈수록
+            # 얇게 해서 어느 쪽이 손끝인지 바로 보이게 했다.
+            scr = [P(a[0], a[1], a[2]) for a in arm]
+            n_seg = len(scr) - 1
+            for i in range(n_seg):
+                c.create_line(*scr[i], *scr[i + 1], fill="#4a7f6b",
+                              width=max(1, 4 - i // 2), capstyle="round")
+            for i, (px, py) in enumerate(scr[:-1]):
+                r = 3 if i else 5
+                c.create_oval(px - r, py - r, px + r, py + r,
+                              fill=BG_DARK, outline="#6fb99c")
 
         if bed_xyz is None:
             c.create_text(w - 7, h - 9, anchor="e", text="TCP --", fill=TEXT_DIM,
@@ -1871,7 +1914,10 @@ class LauncherGui:
 
         req = GetPositionFK.Request()
         req.header.frame_id = BASE_LINK
-        req.fk_link_names = [TCP_LINK]
+        # 팔을 그릴 때만 링크를 더 요청한다. 호출 횟수는 어차피 1번이다.
+        req.fk_link_names = (list(ARM_LINKS)
+                             if getattr(self, "show_arm_var", None) and self.show_arm_var.get()
+                             else [TCP_LINK])
         req.robot_state = self._current_robot_state()
         self._tcp_fk_pending = True
         fut = self.fk_client.call_async(req)
@@ -1892,14 +1938,19 @@ class LauncherGui:
             self.root.after(500, self.update_tcp_live)
             return
 
-        p = resp.pose_stamped[0].pose.position
+        # tcp는 마지막에 요청했으므로 항상 [-1]이다 (팔 링크를 같이 받든 아니든).
+        p = resp.pose_stamped[-1].pose.position
         xyz = [float(p.x), float(p.y), float(p.z)]
+        arm_base_pts = ([[q.pose.position.x, q.pose.position.y, q.pose.position.z]
+                         for q in resp.pose_stamped]
+                        if len(resp.pose_stamped) > 1 else None)
         for axis, value, var in zip(("X", "Y", "Z"), xyz, self.tcp_base_vars):
             var.set(f"{axis}: {value * 1000.0:8.2f} mm")
 
         frame = self._load_bed_frame()
         if frame is None:
             self._tcp_bed_xyz = None
+            self._arm_bed_pts = None
             for axis, var in zip(("X", "Y", "Z"), self.tcp_bed_vars):
                 var.set(f"{axis}:       -- mm")
         else:
@@ -1910,6 +1961,12 @@ class LauncherGui:
                 _dot3(rel, frame["normal"]),
             ]
             self._tcp_bed_xyz = bed_xyz
+            if arm_base_pts:
+                # base_link 원점(어깨)부터 그려야 팔이 어디서 나오는지 보인다
+                self._arm_bed_pts = [_to_bed(pt, frame)
+                                     for pt in [[0.0, 0.0, 0.0]] + arm_base_pts]
+            else:
+                self._arm_bed_pts = None
             for axis, value, var in zip(("X", "Y", "Z"), bed_xyz, self.tcp_bed_vars):
                 var.set(f"{axis}: {value * 1000.0:8.2f} mm")
         self._redraw_bed_view()
