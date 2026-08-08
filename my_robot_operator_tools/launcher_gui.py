@@ -375,15 +375,6 @@ COMMANDS = [
         "title": "CAN Logging Status",
         "command": "ros2 run my_robot_operator_tools logging_cli status",
     },
-    {
-        "label": "모터 상태",
-        "description": "모터 온도/에러코드/전류 실시간 감시 (CAN 읽기 전용). CSV: ~/motor_status_log.csv",
-        "title": "모터 상태 모니터",
-        "command": (
-            f'cd "{HOME}/cubemars_ros2_control" && '
-            f'python3 scripts/monitor_motor_status.py'
-        ),
-    },
 ]
 
 # 상태 판정에 쓰는 ROS 노드 이름 (네임스페이스 포함, 절대경로).
@@ -417,11 +408,10 @@ STOP_PATTERNS = {
     "Logging GUI": "ros2 run my_robot_operator_tools logging_gui",
     "Extruder GUI": "ros2 run my_robot_operator_tools extruder_gui",
     "Extruder Launch": "ros2 launch my_robot_ros2_control extruder.launch.py",
-    "모터 상태": "python3 scripts/monitor_motor_status.py",
 }
 
 STOPPABLE_LABELS = {"Robot Launch", "MoveIt Launch", "Joint States", "Logging GUI",
-                    "Extruder GUI", "Extruder Launch", "모터 상태"}
+                    "Extruder GUI", "Extruder Launch"}
 
 RESET_PROCESS_PATTERNS = [
     "ros2 launch my_robot_ros2_control my_robot.launch.py",
@@ -516,7 +506,7 @@ WORKFLOW = [
     {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "Teach Bed", "Teach Bed 4-Point", "Teach Bed 2-Point", "Teach Bed (Joints)", "Bed 표시 (RViz)", "경로 녹화"]},
     {"section": "4. 실행", "items": ["Run Stacking", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
-    {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "Logging GUI", "CAN Logging Status", "모터 상태"]},
+    {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "Logging GUI", "CAN Logging Status"]},
 ]
 
 COMMAND_BY_LABEL = {item["label"]: item for item in COMMANDS}
@@ -2338,8 +2328,6 @@ class LauncherGui:
             self.status_var.set("이미 실행 중: Robot Launch"); return
         if item["label"] in NODE_CHECKS and self.node_up(item["label"], nodes):
             self.status_var.set(f"이미 실행 중: {item['label']}"); return
-        if item["label"] == "모터 상태" and process_running(STOP_PATTERNS["모터 상태"]):
-            self.status_var.set("이미 실행 중: 모터 상태"); return
         if item["label"] not in rl:
             # 로봇 없이도 되는 것들. Extruder Launch는 로봇을 못 쓸 때
             # 압출만 따로 시험하려고 만든 버튼이라 여기 없으면 존재 의미가 없다.
@@ -2347,8 +2335,7 @@ class LauncherGui:
             # J2 수리 중에 할 수 있는 유일한 작업이다. (2026-08-07: Extruder 키보드가
             # 여기 빠져 있어서 "Robot Launch를 먼저 실행하세요"로 막혔다)
             if not robot_ok and item["label"] not in {"Logging GUI", "Extruder GUI",
-                                                      "Extruder Launch", "Extruder 키보드",
-                                                      "모터 상태"}:
+                                                      "Extruder Launch", "Extruder 키보드"}:
                 self.status_var.set("Robot Launch를 먼저 실행하세요"); return
         # 로봇을 실제로 움직이는 것들 — Home Zero 중이면 막고, MoveIt을 요구한다.
         # 경로 재생은 높이 트림에 야코비안(=/compute_fk)이 필요해서 MoveIt이 있어야 한다.
