@@ -202,16 +202,21 @@ COMMANDS = [
         "command": 'ros2 topic pub --once /bed_teach/free_drive std_msgs/msg/Bool "{data: false}"',
     },
     {
-        "label": "Teach Bed",
-        "description": "현재 TCP 위치를 Bed 원점으로 저장.",
-        "title": "Teach Bed",
-        "command": f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/teach_bed.py',
-    },
-    {
         "label": "Teach Bed 4-Point",
         "description": "베드 4개 홈에서 TCP 좌표를 저장하고 베드 평면/축을 보정.",
         "title": "Teach Bed 4-Point",
         "command": f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/teach_bed_four_points.py',
+    },
+    {
+        "label": "Teach Bed 1-Point",
+        "description": "한 모서리(기본 우뒤)만 짚는다. 축·크기는 기존 교시값을 물려받는다.\n"
+                       "짚는 횟수가 절반이라 플레이트에 부딪힐 위험이 적다.\n"
+                       "⚠️ 방향은 안 정해진다 — 베드를 돌렸으면 2-Point를 써야 한다.",
+        "title": "Teach Bed 1-Point",
+        "command": (
+            f'cd "{HOME}/cubemars_ros2_control" && '
+            f'python3 scripts/teach_bed_one_point.py --corner back_right'
+        ),
     },
     {
         "label": "Teach Bed 2-Point",
@@ -353,7 +358,7 @@ NODE_CHECKS = {
 }
 
 TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI",
-                     "Extruder 키보드", "Extruder Launch",
+                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point",
                      "경로 녹화", "경로 재생"}
 
 STOP_PATTERNS = {
@@ -457,7 +462,7 @@ WORKFLOW = [
         ],
     },
     {"section": "2. Planning", "items": ["MoveIt Launch"]},
-    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "Teach Bed", "Teach Bed 4-Point", "Teach Bed 2-Point", "Teach Bed (Joints)", "경로 녹화"]},
+    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "경로 녹화"]},
     {"section": "4. 실행", "items": ["Run Stacking", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
     {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "Logging GUI", "CAN Logging Status"]},
