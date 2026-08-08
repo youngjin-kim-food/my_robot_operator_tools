@@ -129,12 +129,6 @@ def _report_run_command(
 
 COMMANDS = [
     {
-        "label": "Park Robot",
-        "description": "safe_poses.yaml의 park_pose로 이동 — 재시작/종료 전 실행.",
-        "title": "Park Robot",
-        "command": f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/park_robot.py',
-    },
-    {
         "label": "Home Zero",
         "description": "확인 후 모든 Joint를 [0,0,0,0,0,0]으로 천천히 이동.",
         "title": "Home Zero",
@@ -170,16 +164,6 @@ COMMANDS = [
                     "use_hall_homing:=false gui:=false"),
     },
     {
-        "label": "Robot Launch 100Hz",
-        "description": "Homing 없음. CubeMars CAN 명령 속도: 100Hz.",
-        "title": "Robot Launch 100Hz",
-        "command": (
-            "ros2 launch my_robot_ros2_control my_robot.launch.py "
-            "use_hall_homing:=false gui:=false "
-            "trajectory_command_rate_hz:=100.0"
-        ),
-    },
-    {
         "label": "Robot Launch 50Hz",
         "description": "Homing 없음. CubeMars CAN 명령 속도: 50Hz.",
         "title": "Robot Launch 50Hz",
@@ -204,24 +188,6 @@ COMMANDS = [
         "description": "Homing 완료 후 MoveIt 시작.",
         "title": "MoveIt Launch",
         "command": "ros2 launch my_robot_ros2_control moveit.launch.py",
-    },
-    {
-        "label": "Joint States",
-        "description": "현재 Joint 위치 모니터링.",
-        "title": "Joint States",
-        "command": "ros2 topic echo /joint_states",
-    },
-    {
-        "label": "Teaching ON",
-        "description": "Teaching 모드 ON + CSV 로깅 시작.",
-        "title": "Teaching Mode ON",
-        "command": 'ros2 topic pub /teaching_mode std_msgs/msg/Bool "{data: true}" --once',
-    },
-    {
-        "label": "Teaching OFF",
-        "description": "Teaching 모드 OFF + CSV 로깅 종료.",
-        "title": "Teaching Mode OFF",
-        "command": 'ros2 topic pub /teaching_mode std_msgs/msg/Bool "{data: false}" --once',
     },
     {
         "label": "Bed Free ON",
@@ -254,14 +220,6 @@ COMMANDS = [
                        "로봇을 안 움직이므로 Bed Free로 손교시 가능.",
         "title": "Teach Bed 2-Point",
         "command": "__teach2p__",
-    },
-    {
-        "label": "Bed 표시 (RViz)",
-        "description": "교시된 베드 사각형·축·플레이트 박스를 RViz에 그린다.\n"
-                       "RViz에서 Add -> By topic -> /bed_markers (MarkerArray).\n"
-                       "bed_config.yaml이 바뀌면 자동으로 다시 그린다.",
-        "title": "Bed 표시 (RViz)",
-        "command": f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/publish_bed_markers.py',
     },
     {
         "label": "Teach Bed (Joints)",
@@ -396,21 +354,19 @@ NODE_CHECKS = {
 
 TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI",
                      "Extruder 키보드", "Extruder Launch",
-                     "경로 녹화", "경로 재생", "Joint States"}
+                     "경로 녹화", "경로 재생"}
 
 STOP_PATTERNS = {
     "Robot Launch": "ros2 launch my_robot_ros2_control my_robot.launch.py",
-    "Robot Launch 100Hz": "ros2 launch my_robot_ros2_control my_robot.launch.py",
     "Robot Launch 50Hz": "ros2 launch my_robot_ros2_control my_robot.launch.py",
     "Robot Launch 20Hz": "ros2 launch my_robot_ros2_control my_robot.launch.py",
     "MoveIt Launch": "ros2 launch my_robot_ros2_control moveit.launch.py",
-    "Joint States": "ros2 topic echo /joint_states",
     "Logging GUI": "ros2 run my_robot_operator_tools logging_gui",
     "Extruder GUI": "ros2 run my_robot_operator_tools extruder_gui",
     "Extruder Launch": "ros2 launch my_robot_ros2_control extruder.launch.py",
 }
 
-STOPPABLE_LABELS = {"Robot Launch", "MoveIt Launch", "Joint States", "Logging GUI",
+STOPPABLE_LABELS = {"Robot Launch", "MoveIt Launch", "Logging GUI",
                     "Extruder GUI", "Extruder Launch"}
 
 RESET_PROCESS_PATTERNS = [
@@ -496,14 +452,12 @@ WORKFLOW = [
     {
         "section": "1. Bringup",
         "items": [
-            "Park Robot", "Home Zero",
-            "Robot Launch", "Robot Launch 100Hz",
-            "Robot Launch 50Hz", "Robot Launch 20Hz",
-            "Joint States",
+            "Home Zero",
+            "Robot Launch", "Robot Launch 50Hz", "Robot Launch 20Hz",
         ],
     },
     {"section": "2. Planning", "items": ["MoveIt Launch"]},
-    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "Teach Bed", "Teach Bed 4-Point", "Teach Bed 2-Point", "Teach Bed (Joints)", "Bed 표시 (RViz)", "경로 녹화"]},
+    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "Teach Bed", "Teach Bed 4-Point", "Teach Bed 2-Point", "Teach Bed (Joints)", "경로 녹화"]},
     {"section": "4. 실행", "items": ["Run Stacking", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
     {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "Logging GUI", "CAN Logging Status"]},
@@ -2225,13 +2179,11 @@ class LauncherGui:
         log_ok = self.node_up("Logging GUI", nodes)
         ext_gui_ok = self.node_up("Extruder GUI", nodes)
         ext_node_ok = self.node_up("Extruder Node", nodes)
-        js_ok = process_running(STOP_PATTERNS["Joint States"])
 
         self.stop_buttons["Robot Launch"].configure(state="normal" if robot_ok else "disabled")
         self.stop_buttons["MoveIt Launch"].configure(state="normal" if moveit_ok else "disabled")
         self.stop_buttons["Logging GUI"].configure(state="normal" if log_ok else "disabled")
         self.stop_buttons["Extruder GUI"].configure(state="normal" if ext_gui_ok else "disabled")
-        self.stop_buttons["Joint States"].configure(state="normal" if js_ok else "disabled")
         # 압출기 노드는 Robot Launch가 띄운 것일 수도 있다. 그때는 Robot Launch를
         # 세워야 같이 내려가므로, 단독 실행 프로세스가 실제로 있을 때만 켠다.
         self.stop_buttons["Extruder Launch"].configure(
@@ -2248,25 +2200,19 @@ class LauncherGui:
             self.status_indicators[title].configure(bg=c)
             self.status_value_labels[title].configure(fg=c)
 
-        self._set_button_state("Park Robot", "normal" if robot_ok else "disabled")
         self._set_button_state("Confirm J2+J4 Stopper", "normal")
         self._set_button_state("J2+J4 Free", "normal" if robot_ok else "disabled")
         self._set_button_state("Set J2+J4 Origin", "normal" if robot_ok else "disabled")
         self.buttons["Robot Launch"].configure(state="disabled" if robot_ok else "normal")
-        self.buttons["Robot Launch 100Hz"].configure(state="disabled" if robot_ok else "normal")
         self.buttons["Robot Launch 50Hz"].configure(state="disabled" if robot_ok else "normal")
         self.buttons["Robot Launch 20Hz"].configure(state="disabled" if robot_ok else "normal")
         self.buttons["MoveIt Launch"].configure(
             state="normal" if robot_ok and not moveit_ok else "disabled")
-        self.buttons["Joint States"].configure(state="normal" if robot_ok else "disabled")
-        self._set_button_state("Teaching ON", "normal" if robot_ok else "disabled")
-        self._set_button_state("Teaching OFF", "normal" if robot_ok else "disabled")
         self._set_button_state("Bed Free ON", "normal" if robot_ok else "disabled")
         self._set_button_state("Bed Free OFF", "normal" if robot_ok else "disabled")
         self._set_button_state("Teach Bed", "normal" if robot_ok else "disabled")
         self._set_button_state("Teach Bed 4-Point", "normal" if robot_ok else "disabled")
         self._set_button_state("Teach Bed 2-Point", "normal" if robot_ok else "disabled")
-        self._set_button_state("Bed 표시 (RViz)", "normal" if robot_ok else "disabled")
         self._set_button_state("Teach Bed (Joints)", "normal" if robot_ok else "disabled")
         ha = home_zero_active()
         self.buttons["Run Stacking"].configure(
@@ -2322,7 +2268,7 @@ class LauncherGui:
         # 그래프를 한 번만 조회해서 아래 판정에 전부 재사용한다.
         # (예전엔 버튼 한 번 누를 때마다 blocking probe를 최대 4번 돌려 몇 초씩 멈췄다.)
         nodes = self.live_nodes()
-        rl = {"Robot Launch", "Robot Launch 100Hz", "Robot Launch 50Hz", "Robot Launch 20Hz"}
+        rl = {"Robot Launch", "Robot Launch 50Hz", "Robot Launch 20Hz"}
         robot_ok = self.node_up("Robot Launch", nodes)
         if item["label"] in rl and robot_ok:
             self.status_var.set("이미 실행 중: Robot Launch"); return
