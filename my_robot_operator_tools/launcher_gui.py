@@ -2343,8 +2343,12 @@ class LauncherGui:
         if item["label"] not in rl:
             # 로봇 없이도 되는 것들. Extruder Launch는 로봇을 못 쓸 때
             # 압출만 따로 시험하려고 만든 버튼이라 여기 없으면 존재 의미가 없다.
+            # 압출기 계열은 로봇이 없어도 써야 한다 — 압출만 따로 시험하는 게
+            # J2 수리 중에 할 수 있는 유일한 작업이다. (2026-08-07: Extruder 키보드가
+            # 여기 빠져 있어서 "Robot Launch를 먼저 실행하세요"로 막혔다)
             if not robot_ok and item["label"] not in {"Logging GUI", "Extruder GUI",
-                                                      "Extruder Launch", "모터 상태"}:
+                                                      "Extruder Launch", "Extruder 키보드",
+                                                      "모터 상태"}:
                 self.status_var.set("Robot Launch를 먼저 실행하세요"); return
         # 로봇을 실제로 움직이는 것들 — Home Zero 중이면 막고, MoveIt을 요구한다.
         # 경로 재생은 높이 트림에 야코비안(=/compute_fk)이 필요해서 MoveIt이 있어야 한다.
