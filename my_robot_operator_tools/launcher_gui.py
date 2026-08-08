@@ -208,6 +208,17 @@ COMMANDS = [
         "command": f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/teach_bed_four_points.py',
     },
     {
+        "label": "Bed Z 검증",
+        "description": "교시된 평면이 진짜 그 높이인지 종이 테스트로 확인 (5지점).\n"
+                       "↓로 0.1mm씩 내려서 종이가 끌리면 t. 평균오차·기울기를 계산해준다.\n"
+                       "⚠️ 1점 교시 뒤에는 꼭 돌릴 것 — 나머지 3점은 계산값이다.",
+        "title": "Bed Z 검증",
+        "command": (
+            f'cd "{HOME}/cubemars_ros2_control" && '
+            f'python3 scripts/verify_bed_z.py'
+        ),
+    },
+    {
         "label": "Teach Bed 1-Point",
         "description": "한 모서리(기본 우뒤)만 짚는다. 축·크기는 기존 교시값을 물려받는다.\n"
                        "짚는 횟수가 절반이라 플레이트에 부딪힐 위험이 적다.\n"
@@ -358,7 +369,7 @@ NODE_CHECKS = {
 }
 
 TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI",
-                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point",
+                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "Bed Z 검증",
                      "경로 녹화", "경로 재생"}
 
 STOP_PATTERNS = {
@@ -462,7 +473,7 @@ WORKFLOW = [
         ],
     },
     {"section": "2. Planning", "items": ["MoveIt Launch"]},
-    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "경로 녹화"]},
+    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "Bed Z 검증", "경로 녹화"]},
     {"section": "4. 실행", "items": ["Run Stacking", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
     {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "Logging GUI", "CAN Logging Status"]},
