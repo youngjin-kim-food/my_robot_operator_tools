@@ -354,10 +354,22 @@ COMMANDS = [
         "command": f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/teach_replay_path.py record',
     },
     {
+        "label": "경로 재생 (공중)",
+        "description": "⚠️ 녹화 후 **이것부터**. 1cm 띄워서 허공에 그린다 — 판에 안 닿는다.\n"
+                       "모양이 맞는지, 속도가 적당한지만 본다. 이상하면 [경로 녹화] 다시.\n"
+                       "이름을 물어보면 녹화할 때 쓴 이름을 입력하면 된다.",
+        "title": "경로 재생 (공중 10mm)",
+        "command": (
+            f'cd "{HOME}/cubemars_ros2_control" && '
+            f'python3 scripts/teach_replay_path.py replay --hover 10'
+        ),
+    },
+    {
         "label": "경로 재생",
-        "description": "녹화한 경로를 다듬어서 재생. 압출은 [Extruder 키보드]로 따로.\n"
-                       "첫 시도는 --hover 10 으로 1cm 띄워서 모양만 확인할 것.\n"
-                       "--interactive 를 붙이면 패스마다 ↑↓로 높이를 맞출 수 있다.",
+        "description": "높이를 맞춰가며 재생한다. 압출은 [Extruder 키보드]로 따로 잡는다.\n"
+                       "패스가 끝날 때마다 멈춘다 — ↑↓ 0.1mm, Enter 한 번 더, s 저장, q 종료.\n"
+                       "노즐이 판에 살짝 스칠 때 s 를 누르면 다음부터 그 높이로 나온다.\n"
+                       "⚠️ [경로 재생 (공중)]으로 모양을 먼저 확인하고 오세요.",
         "title": "경로 재생",
         "command": f'cd "{HOME}/cubemars_ros2_control" && python3 scripts/teach_replay_path.py replay --interactive',
     },
@@ -408,7 +420,7 @@ NODE_CHECKS = {
 
 TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI",
                      "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "Bed Z 검증", "베드 코너 순회", "중간 위치 교시",
-                     "Bed Z 긋기", "경로 녹화", "경로 재생"}
+                     "Bed Z 긋기", "경로 녹화", "경로 재생", "경로 재생 (공중)"}
 
 STOP_PATTERNS = {
     "Robot Launch": "ros2 launch my_robot_ros2_control my_robot.launch.py",
@@ -512,7 +524,7 @@ WORKFLOW = [
     },
     {"section": "2. Planning", "items": ["MoveIt Launch"]},
     {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "중간 위치 교시", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "베드 코너 순회", "Bed Z 검증", "Bed Z 긋기", "경로 녹화"]},
-    {"section": "4. 실행", "items": ["Run Stacking", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
+    {"section": "4. 실행", "items": ["Run Stacking", "경로 재생 (공중)", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
     {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "Logging GUI", "CAN Logging Status"]},
 ]
@@ -2351,7 +2363,7 @@ class LauncherGui:
                 self.status_var.set("Robot Launch를 먼저 실행하세요"); return
         # 로봇을 실제로 움직이는 것들 — Home Zero 중이면 막고, MoveIt을 요구한다.
         # 경로 재생은 높이 트림에 야코비안(=/compute_fk)이 필요해서 MoveIt이 있어야 한다.
-        motion_labels = {"Run Stacking", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"}
+        motion_labels = {"Run Stacking", "경로 재생 (공중)", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"}
         if item["label"] in motion_labels:
             if home_zero_active():
                 self.status_var.set(f"Home Zero 실행 중 — 완료 후 {item['label']} 가능")
