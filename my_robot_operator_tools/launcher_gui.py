@@ -219,6 +219,19 @@ COMMANDS = [
         ),
     },
     {
+        "label": "중간 위치 교시",
+        "description": "판으로 가는 길목 자세를 저장한다. 로봇을 안 움직인다.\n"
+                       "[Bed Free ON]으로 흐물하게 만들고 손으로 자세를 잡은 뒤 Enter.\n"
+                       "⚠️ 영점에서 판까지는 80~90°라 IK 가드(34°)에 막힌다. 그래서\n"
+                       "   도구들이 여기를 먼저 거쳐 간다. 이게 없으면 판 근처에서만 돌아간다.\n"
+                       "베드 교시하러 팔을 끌고 갈 때 지나가는 자세를 그대로 저장하면 된다.",
+        "title": "중간 위치 교시",
+        "command": (
+            f'cd "{HOME}/cubemars_ros2_control" && '
+            f'python3 scripts/teach_approach_pose.py'
+        ),
+    },
+    {
         "label": "베드 코너 순회",
         "description": "네 모서리 + 중앙을 5mm 띄운 채로 돌며 눈으로 확인한다 (판에 안 닿음).\n"
                        "노즐 끝이 진짜 모서리를 가리키는지만 보면 된다.\n"
@@ -394,7 +407,7 @@ NODE_CHECKS = {
 }
 
 TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI",
-                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "Bed Z 검증", "베드 코너 순회",
+                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "Bed Z 검증", "베드 코너 순회", "중간 위치 교시",
                      "Bed Z 긋기", "경로 녹화", "경로 재생"}
 
 STOP_PATTERNS = {
@@ -498,7 +511,7 @@ WORKFLOW = [
         ],
     },
     {"section": "2. Planning", "items": ["MoveIt Launch"]},
-    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "베드 코너 순회", "Bed Z 검증", "Bed Z 긋기", "경로 녹화"]},
+    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "중간 위치 교시", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "베드 코너 순회", "Bed Z 검증", "Bed Z 긋기", "경로 녹화"]},
     {"section": "4. 실행", "items": ["Run Stacking", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
     {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "Logging GUI", "CAN Logging Status"]},
