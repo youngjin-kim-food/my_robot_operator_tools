@@ -366,16 +366,12 @@ COMMANDS = [
     },
     {
         "label": "원 그리기",
-        "description": "판 위에 원을 그린다. 압출은 [Extruder 키보드]로 따로 잡는다.\n"
-                       "반지름은 판에 들어가는 최대치 - 2mm 여백이 기본.\n"
-                       "층을 쌓으려면 --layers 5 (나선으로 올라간다 — 이미 나온\n"
-                       "비드와 안 부딪히고 이음매도 안 생긴다).\n"
-                       "⚠️ [원 그리기 (공중)]으로 모양을 먼저 보고 오세요.",
+        "description": "창에서 반지름·층수·층높이·시작높이를 고르고 누른다.\n"
+                       "층이 2 이상이면 나선으로 올라간다 — 이미 나온 비드와 안 부딪힌다.\n"
+                       "[닿는지만 검사]는 로봇을 안 움직이고 도달 여부만 본다.\n"
+                       "압출은 [Extruder 키보드]로 따로 잡는다.",
         "title": "원 그리기",
-        "command": (
-            f'cd "{HOME}/cubemars_ros2_control" && '
-            f'python3 scripts/draw_circle.py'
-        ),
+        "command": "__circle__",
     },
     {
         "label": "경로 재생 (공중)",
@@ -759,6 +755,118 @@ def _setup_ttk_styles(root):
 TEACH_2P_SCRIPT = os.path.join(HOME, "cubemars_ros2_control", "scripts",
                                "teach_bed_two_points.py")
 TEACH_2P_POINTS = [("front_right", "우앞"), ("back_right", "우뒤")]
+
+
+class DrawCircleWindow:
+    """원 그리기 설정 창.
+
+    왜 (2026-08-09): 층 쌓기가 --layers / --layer-height 라 터미널을 쳐야 했다.
+    사용자는 런처 버튼만 쓴다. 여기서 값만 고르고 누르면 된다.
+
+    실행은 launcher.launch()에 합성 item을 넘겨서 한다 — 그래야 Home Zero 중
+    차단, MoveIt 필요 검사 같은 기존 안전 검사를 그대로 탄다.
+    """
+
+    def __init__(self, parent_tk, launcher):
+        self.launcher = launcher
+        self.win = tk.Toplevel(parent_tk)
+        self.win.title("원 그리기")
+        self.win.geometry("560x430")
+        self.win.configure(bg=BG_DARK)
+
+        self.radius_var = tk.DoubleVar(value=0.0)      # 0 = 판에 맞춰 자동
+        self.layers_var = tk.IntVar(value=1)
+        self.lh_var = tk.DoubleVar(value=3.0)          # mm
+        self.hover_var = tk.DoubleVar(value=10.0)      # mm
+        self.speed_var = tk.DoubleVar(value=5.0)       # mm/s
+        self.summary_var = tk.StringVar(value="")
+        self._build_ui()
+        self._refresh()
+
+    def _row(self, parent, label, var, frm, to, inc, unit, hint=""):
+        r = tk.Frame(parent, bg=BG_DARK)
+        r.pack(fill="x", pady=3)
+        tk.Label(r, text=label, width=10, anchor="w",
+                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        sb = ttk.Spinbox(r, from_=frm, to=to, increment=inc,
+                         textvariable=var, width=8, command=self._refresh)
+        sb.pack(side="left", padx=4)
+        sb.bind("<KeyRelease>", lambda e: self._refresh())
+        tk.Label(r, text=unit, fg=TEXT, bg=BG_DARK,
+                 font=("Sans", 10)).pack(side="left")
+        if hint:
+            tk.Label(r, text=hint, fg=TEXT_DIM, bg=BG_DARK,
+                     font=("Sans", 8)).pack(side="left", padx=(10, 0))
+
+    def _build_ui(self):
+        f = tk.Frame(self.win, bg=BG_DARK, padx=18, pady=14)
+        f.pack(fill="both", expand=True)
+        tk.Label(f, text="원 그리기", font=("Sans", 14, "bold"),
+                 fg=TEXT, bg=BG_DARK).pack(anchor="w")
+        tk.Label(f, text="교시된 베드 한가운데에 원을 그립니다. 압출은 [Extruder 키보드]로 따로.\n"
+                         "층이 2 이상이면 나선으로 올라갑니다 — 이미 나온 비드와 안 부딪힙니다.",
+                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 9),
+                 justify="left").pack(anchor="w", pady=(4, 10))
+
+        self._row(f, "반지름", self.radius_var, 0.0, 200.0, 1.0, "mm",
+                  "0 = 판에 맞춰 자동")
+        self._row(f, "층수", self.layers_var, 1, 50, 1, "층")
+        self._row(f, "층 높이", self.lh_var, 0.1, 20.0, 0.5, "mm",
+                  "압출 비드 굵기와 비슷하게")
+        self._row(f, "시작 높이", self.hover_var, -2.0, 50.0, 1.0, "mm",
+                  "판 평면 기준. 10 = 공중 확인")
+        self._row(f, "속도", self.speed_var, 0.5, 30.0, 0.5, "mm/s")
+
+        tk.Label(f, textvariable=self.summary_var, fg=GREEN, bg=BG_DARK,
+                 font=("Monospace", 10), justify="left").pack(anchor="w", pady=(12, 4))
+
+        tk.Label(f, text="⚠️ 시작 높이 0 이하면 판에 닿습니다. 처음엔 10으로 모양부터 보세요.",
+                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 8),
+                 justify="left").pack(anchor="w")
+
+        b = tk.Frame(f, bg=BG_DARK)
+        b.pack(fill="x", pady=(14, 0))
+        _btn(b, "닿는지만 검사", lambda: self._run(dry=True)).pack(side="left")
+        _btn(b, "그리기", lambda: self._run(dry=False)).pack(side="left", padx=8)
+        _btn(b, "닫기", self.win.destroy).pack(side="right")
+
+    def _refresh(self):
+        try:
+            n = max(1, int(self.layers_var.get()))
+            lh = float(self.lh_var.get())
+            hv = float(self.hover_var.get())
+        except (tk.TclError, ValueError):
+            self.summary_var.set("")
+            return
+        if n == 1:
+            self.summary_var.set(f"1층 — 높이 {hv:+.1f}mm 고정")
+        else:
+            self.summary_var.set(
+                f"{n}층 × {lh:.1f}mm = {n*lh:.1f}mm 쌓기\n"
+                f"  {hv:+.1f}mm 에서 시작해 {hv + n*lh:+.1f}mm 까지 나선으로")
+
+    def _run(self, dry):
+        try:
+            r = float(self.radius_var.get())
+            n = max(1, int(self.layers_var.get()))
+            lh = float(self.lh_var.get())
+            hv = float(self.hover_var.get())
+            sp = float(self.speed_var.get())
+        except (tk.TclError, ValueError):
+            messagebox.showerror("값 오류", "숫자를 확인하세요."); return
+        parts = [f'python3 scripts/draw_circle.py',
+                 f'--hover {hv:g}', f'--speed {sp:g}']
+        if r > 0:
+            parts.append(f'--radius {r:g}')
+        if n > 1:
+            parts += [f'--layers {n}', f'--layer-height {lh:g}']
+        if dry:
+            parts.append('--dry-run')
+        cmd = f'cd "{HOME}/cubemars_ros2_control" && ' + " ".join(parts)
+        # ⚠️ label을 "원 그리기"로 둬야 launch()의 MoveIt/Home Zero 검사를 탄다.
+        self.launcher.launch({"label": "원 그리기",
+                              "title": "원 그리기 (검사)" if dry else "원 그리기",
+                              "command": cmd})
 
 
 class TeachBed2PointWindow:
@@ -2353,6 +2461,15 @@ class LauncherGui:
                 pass
         self._teach2p_window = TeachBed2PointWindow(self.root, self)
 
+    def open_circle_window(self):
+        if getattr(self, "_circle_window", None) is not None:
+            try:
+                if self._circle_window.win.winfo_exists():
+                    self._circle_window.win.lift(); return
+            except tk.TclError:
+                pass
+        self._circle_window = DrawCircleWindow(self.root, self)
+
     def open_jog_window(self):
         if self._jog_window is not None:
             try:
@@ -2367,6 +2484,8 @@ class LauncherGui:
             self.open_jog_window(); return
         if item["command"] == "__teach2p__":
             self.open_teach2p_window(); return
+        if item["command"] == "__circle__":
+            self.open_circle_window(); return
         # 그래프를 한 번만 조회해서 아래 판정에 전부 재사용한다.
         # (예전엔 버튼 한 번 누를 때마다 blocking probe를 최대 4번 돌려 몇 초씩 멈췄다.)
         nodes = self.live_nodes()
@@ -2420,6 +2539,8 @@ def print_dry_run():
             print("  [Joint Jog GUI 창 열기]")
         elif item["command"] == "__teach2p__":
             print("  [Teach Bed 2-Point GUI 창 열기]")
+        elif item["command"] == "__circle__":
+            print("  [원 그리기 설정 창 열기]")
         else:
             print(build_shell_script(item["command"]))
         print()
