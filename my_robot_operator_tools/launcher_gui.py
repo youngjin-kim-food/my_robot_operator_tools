@@ -24,7 +24,7 @@ from geometry_msgs.msg import PoseStamped
 from moveit_msgs.msg import RobotState
 from moveit_msgs.srv import GetPositionFK, GetPositionIK
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Int32MultiArray, String
+from std_msgs.msg import Float32MultiArray, Int32MultiArray, String
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 
@@ -1324,14 +1324,16 @@ class LauncherGui:
         self.extruder_ready_var = tk.StringVar(value="--")
         self.extruder_last_var = tk.StringVar(value="Extruder: 대기중")
         self.joint_vars = [tk.StringVar(value=f"J{i}: --") for i in range(1, 7)]
-        self.hall_vars = [tk.StringVar(value=f"H{i}: --") for i in range(1, 7)]
+        # 홀센서는 2026-07-15에 물리적으로 제거됐다 — 자리를 실전류로 바꾼다.
+        # "명령은 갔는데 모터가 도는가"를 볼 수 있는 유일한 값이다.
+        self.cur_vars = [tk.StringVar(value=f"I{i}: --") for i in range(1, 7)]
         self.last_joint_var = tk.StringVar(value="Joint 상태: 대기중")
-        self.last_hall_var = tk.StringVar(value="Hall 상태: 대기중")
+        self.last_cur_var = tk.StringVar(value="전류: 대기중")
         self.tcp_status_var = tk.StringVar(value="TCP: 대기중")
         self.tcp_base_vars = [tk.StringVar(value=f"{axis}: --") for axis in ("X", "Y", "Z")]
         self.tcp_bed_vars = [tk.StringVar(value=f"{axis}: --") for axis in ("X", "Y", "Z")]
         self.tcp_age_var = tk.StringVar(value="Joint age: --")
-        self.hall_labels = []
+        self.cur_labels = []
         self.buttons = {}
         self.stop_buttons = {}
         self.status_indicators = {}
@@ -1358,8 +1360,8 @@ class LauncherGui:
             self.node, FollowJointTrajectory, "/my_robot_arm_controller/follow_joint_trajectory")
         self.joint_sub = self.node.create_subscription(
             JointState, "/joint_states", self.joint_state_callback, 10)
-        self.hall_sub = self.node.create_subscription(
-            Int32MultiArray, "/hall_states", self.hall_state_callback, 10)
+        self.motor_current_sub = self.node.create_subscription(
+            Float32MultiArray, "/motor_currents", self.motor_current_callback, 10)
         self.extruder_command_pub = self.node.create_publisher(String, EXTRUDER_COMMAND_TOPIC, 10)
         self.extruder_status_sub = self.node.create_subscription(
             String, EXTRUDER_STATUS_TOPIC, self.extruder_status_callback, 10)
@@ -1566,19 +1568,19 @@ class LauncherGui:
 
         hf = tk.Frame(panel, bg=BG_PANEL)
         hf.pack(fill="x", pady=(6, 0))
-        tk.Label(hf, text="Hall 센서", width=10, font=("Sans", 10, "bold"),
+        tk.Label(hf, text="모터 전류", width=10, font=("Sans", 10, "bold"),
                  fg=TEXT_DIM, bg=BG_PANEL, anchor="w").pack(side="left")
-        for v in self.hall_vars:
+        for v in self.cur_vars:
             lb = tk.Label(hf, textvariable=v, width=10, fg=TEXT_DIM, bg=BG_PANEL,
                           font=("Monospace", 11), anchor="e")
             lb.pack(side="left", padx=2)
-            self.hall_labels.append(lb)
+            self.cur_labels.append(lb)
 
         ts = tk.Frame(panel, bg=BG_PANEL)
         ts.pack(fill="x", pady=(6, 0))
         tk.Label(ts, textvariable=self.last_joint_var, fg=TEXT_DIM, bg=BG_PANEL,
                  font=("Sans", 8)).pack(side="left", padx=(0, 16))
-        tk.Label(ts, textvariable=self.last_hall_var, fg=TEXT_DIM, bg=BG_PANEL,
+        tk.Label(ts, textvariable=self.last_cur_var, fg=TEXT_DIM, bg=BG_PANEL,
                  font=("Sans", 8)).pack(side="left")
 
         ef = tk.Frame(panel, bg=BG_PANEL)
@@ -1981,13 +1983,23 @@ class LauncherGui:
     def joint_state_ready(self, max_age_sec=1.0):
         return self.have_joint_state and (time.time() - self.last_joint_state_time) <= max_age_sec
 
-    def hall_state_callback(self, msg):
+    # 전류로 읽는 법 (2026-08-09 JTC -4 추적용):
+    #   0.0 근처인데 로봇이 움직여야 할 때  → 모터에 힘이 안 들어간다
+    #   멈춰 있는데 계속 큰 값             → 중력에 밀리며 버티는 중
+    #   한 축만 유독 큼                    → 거기가 부하를 다 받고 있다
+    IDLE_CURRENT_A = 0.3
+    HIGH_CURRENT_A = 4.0
+
+    def motor_current_callback(self, msg):
         import time as _t
         for idx in range(min(6, len(msg.data))):
-            val = int(msg.data[idx])
-            self.hall_vars[idx].set(f"H{idx+1}: {val}")
-            self.hall_labels[idx].configure(fg=GREEN if val else RED)
-        self.last_hall_var.set(f"Hall 상태: {_t.strftime('%H:%M:%S')}")
+            a = float(msg.data[idx])
+            self.cur_vars[idx].set(f"I{idx+1}: {a:+.2f}A")
+            mag = abs(a)
+            self.cur_labels[idx].configure(
+                fg=RED if mag >= self.HIGH_CURRENT_A
+                else TEXT_DIM if mag < self.IDLE_CURRENT_A else GREEN)
+        self.last_cur_var.set(f"전류: {_t.strftime('%H:%M:%S')}")
 
     def extruder_status_callback(self, msg):
         self.extruder_last_var.set(f"Extruder: {time.strftime('%H:%M:%S')}  {msg.data.strip()}")
