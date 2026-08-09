@@ -774,6 +774,8 @@ class DrawCircleWindow:
         self.win.geometry("560x430")
         self.win.configure(bg=BG_DARK)
 
+        self.shape_var = tk.StringVar(value="circle")
+        self.turns_var = tk.IntVar(value=5)
         self.radius_var = tk.DoubleVar(value=0.0)      # 0 = 판에 맞춰 자동
         self.layers_var = tk.IntVar(value=1)
         self.lh_var = tk.DoubleVar(value=3.0)          # mm
@@ -808,6 +810,17 @@ class DrawCircleWindow:
                  fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 9),
                  justify="left").pack(anchor="w", pady=(4, 10))
 
+        srow = tk.Frame(f, bg=BG_DARK)
+        srow.pack(fill="x", pady=3)
+        tk.Label(srow, text="모양", width=10, anchor="w",
+                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        for name, kr in (("circle", "원"), ("square", "사각"), ("triangle", "삼각"),
+                         ("hexagon", "육각"), ("star", "별"), ("spiral", "나선")):
+            ttk.Radiobutton(srow, text=kr, value=name,
+                            variable=self.shape_var,
+                            command=self._refresh).pack(side="left", padx=(0, 6))
+        self._row(f, "나선 바퀴", self.turns_var, 2, 30, 1, "바퀴",
+                  "모양=나선 일 때만")
         self._row(f, "반지름", self.radius_var, 0.0, 200.0, 1.0, "mm",
                   "0 = 판에 맞춰 자동")
         self._row(f, "층수", self.layers_var, 1, 50, 1, "층")
@@ -838,11 +851,16 @@ class DrawCircleWindow:
         except (tk.TclError, ValueError):
             self.summary_var.set("")
             return
-        if n == 1:
-            self.summary_var.set(f"1층 — 높이 {hv:+.1f}mm 고정")
+        sh = self.shape_var.get()
+        if sh == "spiral":
+            self.summary_var.set(
+                f"나선 — 중심에서 바깥으로 펴진다 (층 쌓기 없음)\n"
+                f"  높이 {hv:+.1f}mm 고정")
+        elif n == 1:
+            self.summary_var.set(f"{sh} 1층 — 높이 {hv:+.1f}mm 고정")
         else:
             self.summary_var.set(
-                f"{n}층 × {lh:.1f}mm = {n*lh:.1f}mm 쌓기\n"
+                f"{sh} {n}층 × {lh:.1f}mm = {n*lh:.1f}mm 쌓기\n"
                 f"  {hv:+.1f}mm 에서 시작해 {hv + n*lh:+.1f}mm 까지 나선으로")
 
     def _run(self, dry):
@@ -854,15 +872,24 @@ class DrawCircleWindow:
             sp = float(self.speed_var.get())
         except (tk.TclError, ValueError):
             messagebox.showerror("값 오류", "숫자를 확인하세요."); return
-        parts = [f'python3 scripts/draw_circle.py',
+        sh = self.shape_var.get()
+        parts = ['python3 scripts/draw_circle.py', f'--shape {sh}',
                  f'--hover {hv:g}', f'--speed {sp:g}']
         if r > 0:
             parts.append(f'--radius {r:g}')
-        if n > 1:
+        if sh == "spiral":
+            parts.append(f'--spiral-turns {int(self.turns_var.get())}')
+        elif n > 1:
             parts += [f'--layers {n}', f'--layer-height {lh:g}']
         if dry:
             parts.append('--dry-run')
-        cmd = f'cd "{HOME}/cubemars_ros2_control" && ' + " ".join(parts)
+        inner = f'cd "{HOME}/cubemars_ros2_control" && ' + " ".join(parts)
+        # ⚠️ 해수부 과제 원천자료 — run 로그와 보고서 산출물을 자동 보관한다.
+        #    Run Stacking / STL 궤적과 같은 방식 (_report_run_command).
+        cmd = _report_run_command(
+            "shape", f"shape_{sh}", inner,
+            source_scripts=[os.path.join(HOME, "cubemars_ros2_control",
+                                         "scripts", "draw_circle.py")])
         # ⚠️ label을 "원 그리기"로 둬야 launch()의 MoveIt/Home Zero 검사를 탄다.
         self.launcher.launch({"label": "원 그리기",
                               "title": "원 그리기 (검사)" if dry else "원 그리기",
