@@ -851,7 +851,9 @@ class DrawCircleWindow:
         frow.pack(fill="x", pady=3)
         tk.Label(frow, text="채우기", width=10, anchor="w",
                  fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
-        for name, kr in (("none", "없음(외곽선)"), ("spiral", "나선"), ("concentric", "동심")):
+        # 동심원은 뺐다 — 링이 닫히는 지점에서 노즐이 그 링의 시작 비드를 정확히
+        # 다시 밟는다 (자기겹침 실측 0.000mm). 연속 나선은 그 지점이 아예 없다.
+        for name, kr in (("none", "없음(외곽선)"), ("spiral", "나선 채우기")):
             ttk.Radiobutton(frow, text=kr, value=name, variable=self.fill_var,
                             command=self._refresh).pack(side="left", padx=(0, 8))
         self._row(f, "선폭", self.linew_var, 0.2, 20.0, 0.1, "mm",
@@ -960,11 +962,12 @@ class DrawCircleWindow:
                 lw = float(self.linew_var.get())
             except (tk.TclError, ValueError):
                 self.summary_var.set(""); return
-            kr = "나선" if fill == "spiral" else "동심"
             layer_txt = (f"{n}층 × {lh:.1f}mm = {n*lh:.1f}mm — 층마다 방향을 뒤집어\n"
                          f"  층 사이 이동이 0 (손압출에도 실이 안 생김)"
                          if n > 1 else f"1층 — 높이 {hv:+.1f}mm")
-            self.summary_var.set(f"{sh} 속 채우기 ({kr}), 선 간격 {lw:.1f}mm\n  {layer_txt}")
+            self.summary_var.set(
+                f"{sh} 속 채우기 (나선), 선 간격 {lw:.1f}mm\n  {layer_txt}\n"
+                f"  실행 전에 자기겹침을 검사합니다 — 겹치면 안 움직입니다")
             return
         if sh == "spiral":
             self.summary_var.set(
