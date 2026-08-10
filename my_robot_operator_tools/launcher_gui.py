@@ -798,6 +798,8 @@ class DrawCircleWindow:
         self.win.configure(bg=BG_DARK)
 
         self.shape_var = tk.StringVar(value="circle")
+        self.fill_var = tk.StringVar(value="none")
+        self.linew_var = tk.DoubleVar(value=2.0)      # 비드 선폭 = 채우기 선 간격
         self.turns_var = tk.IntVar(value=5)
         self.radius_var = tk.DoubleVar(value=0.0)      # 0 = 판에 맞춰 자동
         self.layers_var = tk.IntVar(value=1)
@@ -845,6 +847,15 @@ class DrawCircleWindow:
             ttk.Radiobutton(srow, text=kr, value=name,
                             variable=self.shape_var,
                             command=self._refresh).pack(side="left", padx=(0, 6))
+        frow = tk.Frame(f, bg=BG_DARK)
+        frow.pack(fill="x", pady=3)
+        tk.Label(frow, text="채우기", width=10, anchor="w",
+                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        for name, kr in (("none", "없음(외곽선)"), ("spiral", "나선"), ("concentric", "동심")):
+            ttk.Radiobutton(frow, text=kr, value=name, variable=self.fill_var,
+                            command=self._refresh).pack(side="left", padx=(0, 8))
+        self._row(f, "선폭", self.linew_var, 0.2, 20.0, 0.1, "mm",
+                  "채우기 선 간격 = 비드 굵기")
         self._row(f, "나선 바퀴", self.turns_var, 2, 30, 1, "바퀴",
                   "모양=나선 일 때만")
         self._row(f, "반지름", self.radius_var, 0.0, 200.0, 1.0, "mm",
@@ -938,6 +949,23 @@ class DrawCircleWindow:
             self.summary_var.set("")
             return
         sh = self.shape_var.get()
+        fill = self.fill_var.get()
+        if fill != "none":
+            if sh == "spiral":
+                self.summary_var.set(
+                    "⚠️ 모양=나선 은 그 자체가 채우기입니다.\n"
+                    "   채우기를 쓰려면 모양을 원/사각/… 으로 바꾸세요.")
+                return
+            try:
+                lw = float(self.linew_var.get())
+            except (tk.TclError, ValueError):
+                self.summary_var.set(""); return
+            kr = "나선" if fill == "spiral" else "동심"
+            layer_txt = (f"{n}층 × {lh:.1f}mm = {n*lh:.1f}mm — 층마다 방향을 뒤집어\n"
+                         f"  층 사이 이동이 0 (손압출에도 실이 안 생김)"
+                         if n > 1 else f"1층 — 높이 {hv:+.1f}mm")
+            self.summary_var.set(f"{sh} 속 채우기 ({kr}), 선 간격 {lw:.1f}mm\n  {layer_txt}")
+            return
         if sh == "spiral":
             self.summary_var.set(
                 f"나선 — 중심에서 바깥으로 펴진다 (층 쌓기 없음)\n"
@@ -959,11 +987,26 @@ class DrawCircleWindow:
         except (tk.TclError, ValueError):
             messagebox.showerror("값 오류", "숫자를 확인하세요."); return
         sh = self.shape_var.get()
+        fill = self.fill_var.get()
+        if fill != "none" and sh == "spiral":
+            messagebox.showerror(
+                "조합 오류",
+                "모양=나선 은 그 자체가 면을 채웁니다.\n"
+                "채우기를 쓰려면 모양을 원(circle)으로 두고 채우기=나선 을 고르세요.")
+            return
         parts = ['python3 scripts/draw_circle.py', f'--shape {sh}',
                  f'--hover {hv:g}', f'--speed {sp:g}']
         if r > 0:
             parts.append(f'--radius {r:g}')
-        if sh == "spiral":
+        if fill != "none":
+            try:
+                lw = float(self.linew_var.get())
+            except (tk.TclError, ValueError):
+                messagebox.showerror("값 오류", "선폭을 확인하세요."); return
+            parts += [f'--fill {fill}', f'--line-width {lw:g}']
+            if n > 1:
+                parts += [f'--layers {n}', f'--layer-height {lh:g}']
+        elif sh == "spiral":
             parts.append(f'--spiral-turns {int(self.turns_var.get())}')
         elif n > 1:
             parts += [f'--layers {n}', f'--layer-height {lh:g}']
