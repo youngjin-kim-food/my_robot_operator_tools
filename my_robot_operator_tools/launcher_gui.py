@@ -5,6 +5,7 @@ import signal
 import math
 import shlex
 import shutil
+import statistics
 import subprocess
 import sys
 import time
@@ -402,6 +403,15 @@ COMMANDS = [
         "command": "ros2 launch my_robot_ros2_control extruder.launch.py",
     },
     {
+        "label": "압출 캘리브레이션",
+        "description": "rate(steps/s) ↔ 실제 유량(g/min)을 저울로 실측하고 회귀한다.\n"
+                       "정량 MOVE 라 보드가 스스로 멈춘다 — 스톱워치 오차 없음.\n"
+                       "비드 형상(속도·선폭·층높이·밀도)에서 필요한 rate 도 역산한다.\n"
+                       "⚠️ [Extruder Launch] 를 먼저 실행해야 한다.",
+        "title": "압출 캘리브레이션",
+        "command": "__excalib__",
+    },
+    {
         "label": "Logging GUI",
         "description": "CAN CSV 로깅 ON/OFF 패널 열기.",
         "title": "Logging GUI",
@@ -546,7 +556,7 @@ WORKFLOW = [
     {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "중간 위치 교시", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "베드 코너 순회", "Bed Z 검증", "Bed Z 긋기", "경로 녹화"]},
     {"section": "4. 실행", "items": ["원 그리기 (공중)", "원 그리기", "Run Stacking", "경로 재생 (공중)", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
-    {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "Logging GUI", "CAN Logging Status"]},
+    {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "압출 캘리브레이션", "Logging GUI", "CAN Logging Status"]},
 ]
 
 COMMAND_BY_LABEL = {item["label"]: item for item in COMMANDS}
@@ -894,6 +904,480 @@ class DrawCircleWindow:
         self.launcher.launch({"label": "원 그리기",
                               "title": "원 그리기 (검사)" if dry else "원 그리기",
                               "command": cmd})
+
+
+CALIB_SCRIPT_DIR = os.path.join(HOME, "cubemars_ros2_control", "scripts")
+
+
+def _load_calib_module():
+    """scripts/extruder_calibrate.py 를 import 한다.
+
+    ⚠️ 회귀·역산·저장 로직을 여기에 다시 짜면 안 된다. 두 벌이 되면 갈라지고,
+       논문 숫자가 어느 쪽에서 나온 건지 알 수 없게 된다. GUI는 화면만 맡는다.
+    """
+    if CALIB_SCRIPT_DIR not in sys.path:
+        sys.path.insert(0, CALIB_SCRIPT_DIR)
+    import extruder_calibrate
+    return extruder_calibrate
+
+
+class ExtruderCalibWindow:
+    """압출량 캘리브레이션 창 — rate(steps/s) ↔ 실제 유량(g/min).
+
+    왜 (2026-08-10): extruder_calibrate.py 는 터미널에서 무게를 타이핑해야 했다.
+    사용자는 런처 버튼만 쓴다. 여기서는 [압출] 누르고 저울 숫자만 넣으면 된다.
+
+    측정은 `MOVE <steps> <rate>` 로 한다 — 보드가 정해진 스텝만 돌고 스스로 멈추므로
+    사람이 STOP 누르는 타이밍 오차가 아예 없다. 시간은 steps/rate 로 확정된다.
+
+    ⚠️ 여기서 rclpy.spin_once 를 부르면 안 된다. 런처 본체가 이미 spin_ros 로 돌리고
+       있어서, 두 군데서 spin 하면 콜백을 서로 뺏어 MOVE DONE 을 놓친다. 상태 메시지는
+       launcher.extruder_status_listeners 로 넘겨받는다.
+    """
+
+    PHASE_IDLE = "idle"       # 시작 전 / 끝난 뒤
+    PHASE_READY = "ready"     # 용기 놓고 [압출] 누르기를 기다림
+    PHASE_MOVING = "moving"   # MOVE 실행 중, MOVE DONE 대기
+    PHASE_WEIGH = "weigh"     # 무게 입력 대기
+
+    def __init__(self, parent_tk, launcher):
+        self.launcher = launcher
+        self.win = tk.Toplevel(parent_tk)
+        self.win.title("압출 캘리브레이션")
+        self.win.geometry("760x820")
+        self.win.configure(bg=BG_DARK)
+
+        self.rates_var = tk.StringVar(value="400 700 1000 1300 1600")
+        self.repeat_var = tk.IntVar(value=3)
+        self.duration_var = tk.DoubleVar(value=20.0)
+        self.direction_var = tk.IntVar(value=1)
+        self.accel_var = tk.IntVar(value=4000)
+
+        self.weight_var = tk.StringVar(value="")
+        self.step_var = tk.StringVar(value="[측정 시작]을 누르세요.")
+        self.result_var = tk.StringVar(value="")
+
+        # 역산 (비드 형상 → 필요 유량 → rate)
+        self.speed_var = tk.DoubleVar(value=5.0)
+        self.width_var = tk.DoubleVar(value=2.0)
+        self.lh_var = tk.DoubleVar(value=0.5)
+        self.density_var = tk.DoubleVar(value=1.2)
+        self.inverse_var = tk.StringVar(value="측정을 끝내면 여기에 나옵니다.")
+
+        self.phase = self.PHASE_IDLE
+        self.plan = []            # [(rate, steps, expected_sec), ...]
+        self.plan_idx = 0
+        self.rep_idx = 0
+        self.repeat = 3
+        self.rows = []
+        self._weights = []
+        self._deadline = 0.0
+        self._saw_move_done = False
+        self._error = None
+        self._slope = self._intercept = self._r2 = None
+        self._inverse_rate = None
+        self._output_dir = None
+
+        self._build_ui()
+        launcher.extruder_status_listeners.append(self._on_status)
+        self.win.protocol("WM_DELETE_WINDOW", self._close)
+
+    # ── UI ──
+
+    def _num_row(self, parent, label, var, frm, to, inc, unit, hint=""):
+        r = tk.Frame(parent, bg=BG_DARK)
+        r.pack(fill="x", pady=2)
+        tk.Label(r, text=label, width=10, anchor="w",
+                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        sb = ttk.Spinbox(r, from_=frm, to=to, increment=inc,
+                         textvariable=var, width=8)
+        sb.pack(side="left", padx=4)
+        tk.Label(r, text=unit, fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        if hint:
+            tk.Label(r, text=hint, fg=TEXT_DIM, bg=BG_DARK,
+                     font=("Sans", 8)).pack(side="left", padx=(10, 0))
+        return sb
+
+    def _build_ui(self):
+        f = tk.Frame(self.win, bg=BG_DARK, padx=18, pady=12)
+        f.pack(fill="both", expand=True)
+
+        tk.Label(f, text="압출 캘리브레이션", font=("Sans", 14, "bold"),
+                 fg=TEXT, bg=BG_DARK).pack(anchor="w")
+        tk.Label(f, text="rate 마다 정해진 양을 압출하고 저울로 재서 g/min 을 구합니다.\n"
+                         "보드가 스스로 멈추므로 스톱워치 오차가 없습니다.",
+                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 9),
+                 justify="left").pack(anchor="w", pady=(4, 8))
+
+        # ── 설정 ──
+        rr = tk.Frame(f, bg=BG_DARK)
+        rr.pack(fill="x", pady=2)
+        tk.Label(rr, text="rate 목록", width=10, anchor="w",
+                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        self._rates_entry = tk.Entry(rr, textvariable=self.rates_var, width=30,
+                                     bg=BG_PANEL, fg=TEXT, insertbackground=TEXT,
+                                     relief="flat", font=("Monospace", 10))
+        self._rates_entry.pack(side="left", padx=4)
+        tk.Label(rr, text="steps/s, 띄어쓰기로 구분 (2개 이상)",
+                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 8)).pack(side="left", padx=(10, 0))
+
+        self._repeat_sb = self._num_row(f, "반복", self.repeat_var, 1, 10, 1, "회",
+                                        "많을수록 σ 가 믿을 만해짐")
+        self._dur_sb = self._num_row(f, "1회 시간", self.duration_var, 2.0, 300.0, 5.0, "초",
+                                     "rate × 시간 = steps")
+        self._accel_sb = self._num_row(f, "가속", self.accel_var, 100, 50000, 500, "steps/s²")
+
+        dr = tk.Frame(f, bg=BG_DARK)
+        dr.pack(fill="x", pady=2)
+        tk.Label(dr, text="방향", width=10, anchor="w",
+                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        for value, text in ((1, "1 (기본)"), (0, "0")):
+            ttk.Radiobutton(dr, text=text, value=value,
+                            variable=self.direction_var).pack(side="left", padx=(0, 8))
+        tk.Label(dr, text="재료가 안 나오고 빨려들면 반대로",
+                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 8)).pack(side="left", padx=(10, 0))
+
+        # ── 진행 ──
+        tk.Frame(f, bg=BORDER, height=1).pack(fill="x", pady=10)
+        tk.Label(f, textvariable=self.step_var, fg=GREEN, bg=BG_DARK,
+                 font=("Sans", 11, "bold"), justify="left",
+                 wraplength=700).pack(anchor="w")
+
+        b1 = tk.Frame(f, bg=BG_DARK)
+        b1.pack(fill="x", pady=(8, 0))
+        self._start_btn = _btn(b1, "측정 시작", self._start)
+        self._start_btn.pack(side="left")
+        self._move_btn = _btn(b1, "압출", self._do_move)
+        self._move_btn.pack(side="left", padx=8)
+        self._abort_btn = _stop_btn(b1, "■ 중단", self._abort)
+        self._abort_btn.pack(side="right")
+
+        wr = tk.Frame(f, bg=BG_DARK)
+        wr.pack(fill="x", pady=(8, 0))
+        tk.Label(wr, text="무게 [g]", width=10, anchor="w",
+                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        self._weight_entry = tk.Entry(wr, textvariable=self.weight_var, width=12,
+                                      bg=BG_PANEL, fg=TEXT, insertbackground=TEXT,
+                                      relief="flat", font=("Monospace", 11))
+        self._weight_entry.pack(side="left", padx=4)
+        self._weight_entry.bind("<Return>", lambda e: self._submit_weight())
+        self._ok_btn = _btn(wr, "입력", self._submit_weight)
+        self._ok_btn.pack(side="left", padx=6)
+        self._skip_btn = _btn(wr, "이 회차 건너뛰기", lambda: self._submit_weight(skip=True))
+        self._skip_btn.pack(side="left")
+        tk.Label(f, text="⚠️ 용기 무게를 뺀 순수 토출량. 저울에 빈 용기 올리고 영점(tare) 잡으면 편합니다.",
+                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 8)).pack(anchor="w", pady=(2, 0))
+
+        # ── 로그 ──
+        tk.Frame(f, bg=BORDER, height=1).pack(fill="x", pady=10)
+        self._log = tk.Text(f, height=8, bg=BG_PANEL, fg=TEXT, relief="flat",
+                            font=("Monospace", 9), wrap="none")
+        self._log.pack(fill="both", expand=True)
+        self._log.configure(state="disabled")
+
+        tk.Label(f, textvariable=self.result_var, fg=GREEN, bg=BG_DARK,
+                 font=("Monospace", 10), justify="left",
+                 wraplength=700).pack(anchor="w", pady=(8, 0))
+
+        # ── 역산 ──
+        tk.Frame(f, bg=BORDER, height=1).pack(fill="x", pady=10)
+        tk.Label(f, text="비드 형상 → 필요 rate (역산)", font=("Sans", 11, "bold"),
+                 fg=TEXT, bg=BG_DARK).pack(anchor="w")
+        self._num_row(f, "이동속도", self.speed_var, 0.5, 100.0, 0.5, "mm/s")
+        self._num_row(f, "선폭", self.width_var, 0.1, 20.0, 0.1, "mm")
+        self._num_row(f, "층 높이", self.lh_var, 0.05, 10.0, 0.05, "mm")
+        self._num_row(f, "재료 밀도", self.density_var, 0.05, 10.0, 0.05, "g/cm³")
+        tk.Label(f, textvariable=self.inverse_var, fg=GREEN, bg=BG_DARK,
+                 font=("Monospace", 10), justify="left").pack(anchor="w", pady=(6, 0))
+        b2 = tk.Frame(f, bg=BG_DARK)
+        b2.pack(fill="x", pady=(8, 0))
+        _btn(b2, "역산", self._refresh_inverse).pack(side="left")
+        _btn(b2, "bed_config 에 기록", self._write_rate).pack(side="left", padx=8)
+        _btn(b2, "닫기", self._close).pack(side="right")
+
+        self._apply_phase()
+
+    def _append_log(self, text):
+        self._log.configure(state="normal")
+        self._log.insert("end", text + "\n")
+        self._log.see("end")
+        self._log.configure(state="disabled")
+
+    def _apply_phase(self):
+        """버튼 활성 상태를 phase 하나로만 결정한다 (곳곳에서 켰다 껐다 하면 반드시 어긋난다)."""
+        idle = self.phase == self.PHASE_IDLE
+        ready = self.phase == self.PHASE_READY
+        weigh = self.phase == self.PHASE_WEIGH
+        for widget in (self._rates_entry, self._repeat_sb, self._dur_sb, self._accel_sb):
+            widget.configure(state="normal" if idle else "disabled")
+        self._start_btn.configure(state="normal" if idle else "disabled")
+        self._move_btn.configure(state="normal" if ready else "disabled")
+        self._ok_btn.configure(state="normal" if weigh else "disabled")
+        self._skip_btn.configure(state="normal" if weigh else "disabled")
+        self._weight_entry.configure(state="normal" if weigh else "disabled")
+        self._abort_btn.configure(state="disabled" if idle else "normal")
+        if weigh:
+            self._weight_entry.focus_set()
+
+    def _set_phase(self, phase):
+        self.phase = phase
+        self._apply_phase()
+        if phase == self.PHASE_READY:
+            rate, _steps, expected = self.plan[self.plan_idx]
+            self.step_var.set(
+                f"[{self.plan_idx + 1}/{len(self.plan)}] rate {rate} steps/s — "
+                f"{self.rep_idx + 1}/{self.repeat} 회차\n"
+                f"빈 용기를 노즐 아래 놓고 [압출] 을 누르세요 (약 {expected:.0f}초).")
+        elif phase == self.PHASE_WEIGH:
+            rate, _steps, expected = self.plan[self.plan_idx]
+            self.step_var.set(
+                f"[{self.plan_idx + 1}/{len(self.plan)}] rate {rate} — "
+                f"{self.rep_idx + 1}/{self.repeat} 회차 압출 완료.\n"
+                f"토출물 무게를 재서 입력하세요.")
+
+    # ── ROS 상태 수신 ──
+
+    def _on_status(self, text):
+        """런처의 /extruder/status 콜백이 그대로 넘겨준다 (Tk 스레드에서 호출됨)."""
+        if self.phase != self.PHASE_MOVING:
+            return
+        if text.startswith("ERR") or text.startswith("WD STOP"):
+            self._error = text
+        elif text.startswith("MOVE DONE"):
+            self._saw_move_done = True
+
+    def _bridge_ready(self):
+        try:
+            return self.launcher.node.count_subscribers(EXTRUDER_COMMAND_TOPIC) > 0
+        except Exception:
+            return False
+
+    # ── 진행 흐름 ──
+
+    def _start(self):
+        raw = self.rates_var.get().replace(",", " ").split()
+        try:
+            rates = [int(v) for v in raw]
+            repeat = int(self.repeat_var.get())
+            duration = float(self.duration_var.get())
+        except (tk.TclError, ValueError):
+            messagebox.showerror("값 오류", "rate 목록과 숫자를 확인하세요.")
+            return
+        if len(set(rates)) < 2:
+            messagebox.showerror("값 오류",
+                                 "서로 다른 rate 가 2개 이상 있어야 회귀할 수 있습니다.")
+            return
+        if any(r <= 0 for r in rates):
+            messagebox.showerror("값 오류", "rate 는 0보다 커야 합니다.")
+            return
+        if repeat < 1 or duration <= 0:
+            messagebox.showerror("값 오류", "반복은 1 이상, 1회 시간은 0보다 커야 합니다.")
+            return
+        if not self._bridge_ready():
+            messagebox.showerror(
+                "압출 브릿지 없음",
+                "extruder_serial_node 가 /extruder/command 를 구독하지 않습니다.\n"
+                "[Extruder Launch] 를 먼저 실행하세요.")
+            return
+
+        self.plan = []
+        for rate in rates:
+            steps = int(round(rate * duration))
+            self.plan.append((rate, steps, steps / float(rate)))
+        self.repeat = repeat
+        self.rows = []
+        self._weights = []
+        self.plan_idx = 0
+        self.rep_idx = 0
+        self._slope = self._intercept = self._r2 = None
+        self.result_var.set("")
+        total = sum(expected for _r, _s, expected in self.plan) * repeat
+        self._append_log(f"── 측정 시작: rate {rates}, {repeat}회, "
+                         f"{duration:g}초  (순수 압출 {total / 60.0:.1f}분)")
+        self._set_phase(self.PHASE_READY)
+
+    def _do_move(self):
+        if self.phase != self.PHASE_READY:
+            return
+        rate, steps, expected = self.plan[self.plan_idx]
+        self._saw_move_done = False
+        self._error = None
+        send = self.launcher.publish_extruder_command
+        send("STOP")
+        send(f"DIR {int(self.direction_var.get())}")
+        send(f"ACCEL {int(self.accel_var.get())}")
+        send(f"MOVE {steps} {rate}")
+        # 여유를 넉넉히 준다 — 가속 구간과 시리얼 지연이 있어 정확히 expected 초가 아니다.
+        self._deadline = time.monotonic() + expected * 2.0 + 5.0
+        self._set_phase(self.PHASE_MOVING)
+        self._tick_moving()
+
+    def _tick_moving(self):
+        if self.phase != self.PHASE_MOVING:
+            return
+        if self._error:
+            self._fail(f"압출기가 오류를 보냈습니다:\n{self._error}")
+            return
+        if self._saw_move_done:
+            self.launcher.publish_extruder_command("STATUS")
+            self._set_phase(self.PHASE_WEIGH)
+            return
+        if time.monotonic() >= self._deadline:
+            self._fail("MOVE DONE 을 제한 시간 안에 받지 못했습니다.\n"
+                       "브릿지와 보드 연결을 확인하고 다시 [압출] 을 누르세요.")
+            return
+        rate, _steps, expected = self.plan[self.plan_idx]
+        left = max(0.0, self._deadline - time.monotonic())
+        self.step_var.set(
+            f"[{self.plan_idx + 1}/{len(self.plan)}] rate {rate} — "
+            f"{self.rep_idx + 1}/{self.repeat} 회차 압출 중…  "
+            f"(예상 {expected:.0f}초, 대기 한도 {left:.0f}초)")
+        self.win.after(100, self._tick_moving)
+
+    def _fail(self, message):
+        self.launcher.publish_extruder_command("STOP")
+        self._append_log(f"[실패] {message.splitlines()[0]}")
+        self._set_phase(self.PHASE_READY)
+        messagebox.showerror("측정 실패", message)
+
+    def _abort(self):
+        self.launcher.publish_extruder_command("STOP")
+        self._append_log("── 사용자 중단 (STOP 전송)")
+        self.step_var.set("중단됨. [측정 시작] 으로 다시 시작하세요.")
+        self._set_phase(self.PHASE_IDLE)
+
+    def _submit_weight(self, skip=False):
+        if self.phase != self.PHASE_WEIGH:
+            return
+        value = None
+        if not skip:
+            raw = self.weight_var.get().strip()
+            if raw == "":
+                messagebox.showerror("무게 없음",
+                                     "무게를 입력하거나 [이 회차 건너뛰기] 를 누르세요.")
+                return
+            try:
+                value = float(raw)
+            except ValueError:
+                messagebox.showerror("값 오류", "숫자만 입력하세요.")
+                return
+            if value < 0:
+                messagebox.showerror("값 오류", "0 이상이어야 합니다.")
+                return
+        self._weights.append(value)
+        self.weight_var.set("")
+        rate = self.plan[self.plan_idx][0]
+        self._append_log(f"   rate {rate:>5}  {self.rep_idx + 1}/{self.repeat}회 : "
+                         + ("건너뜀" if value is None else f"{value:.3f} g"))
+        self._advance()
+
+    def _advance(self):
+        self.rep_idx += 1
+        if self.rep_idx < self.repeat:
+            self._set_phase(self.PHASE_READY)
+            return
+
+        rate, steps, expected = self.plan[self.plan_idx]
+        valid = [w for w in self._weights if w is not None]
+        if valid:
+            mean = statistics.fmean(valid)
+            stdev = statistics.stdev(valid) if len(valid) >= 2 else 0.0
+            row = {
+                "rate": rate,
+                "steps": steps,
+                "expected_sec": expected,
+                "mean_weight_g": mean,
+                "stdev_weight_g": stdev,
+                "g_per_min": mean * 60.0 / expected,
+                "mean_start_delay_sec": "",
+            }
+            for index in range(self.repeat):
+                weight = self._weights[index] if index < len(self._weights) else None
+                row[f"weight_g_{index + 1}"] = "" if weight is None else weight
+                row[f"start_delay_sec_{index + 1}"] = ""
+            self.rows.append(row)
+            self._append_log(f"rate {rate:>5} → 평균 {mean:.3f} g / {expected:.0f}s = "
+                             f"{row['g_per_min']:.3f} g/min   (σ {stdev:.3f})")
+        else:
+            self._append_log(f"rate {rate:>5} → 유효한 무게가 없어 회귀에서 제외")
+
+        self._weights = []
+        self.rep_idx = 0
+        self.plan_idx += 1
+        if self.plan_idx >= len(self.plan):
+            self._finish()
+        else:
+            self._set_phase(self.PHASE_READY)
+
+    def _finish(self):
+        self.launcher.publish_extruder_command("STOP")
+        self.step_var.set("측정 완료.")
+        self._set_phase(self.PHASE_IDLE)
+        if len(self.rows) < 2:
+            messagebox.showerror("회귀 불가",
+                                 "유효한 rate 가 2개 미만이라 회귀할 수 없습니다.")
+            return
+        try:
+            cal = _load_calib_module()
+            output_dir = cal._new_output_dir(os.path.join(HOME, "experiment_records"))
+            slope, intercept, r_squared = cal.analyze_and_write_artifacts(
+                self.rows, output_dir, repeat=self.repeat, write_csv=True)
+        except Exception as exc:                      # noqa: BLE001 - 사용자에게 그대로 보여준다
+            messagebox.showerror("저장 실패", f"{exc}")
+            return
+        self._slope, self._intercept, self._r2 = slope, intercept, r_squared
+        self._output_dir = output_dir
+        self.result_var.set(
+            f"g/min = {slope:.6g} · rate + {intercept:.6g}\n"
+            f"R² = {r_squared:.5f}\n"
+            f"저장: {output_dir}")
+        self._append_log(f"── 저장: {output_dir}  (calibration.csv / .png / FINDINGS.md)")
+        self._refresh_inverse()
+
+    # ── 역산 ──
+
+    def _refresh_inverse(self):
+        if self._slope is None:
+            self.inverse_var.set("측정을 먼저 끝내세요.")
+            return
+        try:
+            cal = _load_calib_module()
+            flow = cal.required_flow_g_per_min(
+                float(self.speed_var.get()), float(self.width_var.get()),
+                float(self.lh_var.get()), float(self.density_var.get()))
+            rate = cal.rate_for_flow(flow, self._slope, self._intercept)
+        except (tk.TclError, ValueError) as exc:
+            self._inverse_rate = None
+            self.inverse_var.set(f"계산 불가: {exc}")
+            return
+        self._inverse_rate = rate
+        self.inverse_var.set(f"필요 유량 {flow:.4g} g/min  →  rate {rate:.0f} steps/s")
+
+    def _write_rate(self):
+        if self._inverse_rate is None:
+            messagebox.showerror("값 없음", "먼저 [역산] 을 누르세요.")
+            return
+        rate = int(round(self._inverse_rate))
+        try:
+            cal = _load_calib_module()
+            config = os.path.join(HOME, "cubemars_ros2_control", "config", "bed_config.yaml")
+            cal.write_bed_rate(config, rate)
+        except Exception as exc:                      # noqa: BLE001
+            messagebox.showerror("기록 실패", f"{exc}")
+            return
+        self._append_log(f"── bed_config.yaml extruder.rate = {rate} 기록")
+        messagebox.showinfo("기록 완료", f"bed_config.yaml 의 extruder.rate 를 {rate} 로 바꿨습니다.")
+
+    def _close(self):
+        try:
+            self.launcher.extruder_status_listeners.remove(self._on_status)
+        except ValueError:
+            pass
+        # ⚠️ 측정 도중에 창을 닫으면 모터가 계속 돌 수 있다. 무조건 STOP 을 보낸다.
+        if self.phase != self.PHASE_IDLE:
+            self.launcher.publish_extruder_command("STOP")
+        self.phase = self.PHASE_IDLE
+        self.win.destroy()
 
 
 class TeachBed2PointWindow:
@@ -1533,6 +2017,10 @@ class LauncherGui:
         self.show_arm_var = tk.BooleanVar(value=False)
         self._jog_window = None
         self._teach2p_window = None
+        self._excalib_window = None
+        # /extruder/status 를 추가로 보고 싶은 창들이 등록한다 (압출 캘리브레이션의
+        # MOVE DONE 대기). 창이 여러 개여도 구독은 하나로 유지된다.
+        self.extruder_status_listeners = []
         # Robot Launch 시 CAN CSV 로깅 자동 시작 여부 (기본 OFF — 로그가 수 GB로 커짐)
         self.can_logging_var = tk.BooleanVar(value=False)
 
@@ -2186,7 +2674,14 @@ class LauncherGui:
         self.last_cur_var.set(f"전류: {_t.strftime('%H:%M:%S')}")
 
     def extruder_status_callback(self, msg):
-        self.extruder_last_var.set(f"Extruder: {time.strftime('%H:%M:%S')}  {msg.data.strip()}")
+        text = msg.data.strip()
+        self.extruder_last_var.set(f"Extruder: {time.strftime('%H:%M:%S')}  {text}")
+        # 리스너 하나가 죽어도 나머지와 상태 표시가 멈추면 안 된다.
+        for listener in list(self.extruder_status_listeners):
+            try:
+                listener(text)
+            except Exception:                          # noqa: BLE001
+                pass
 
     # ── CAN 헬스 배너 ──
 
@@ -2497,6 +2992,15 @@ class LauncherGui:
                 pass
         self._circle_window = DrawCircleWindow(self.root, self)
 
+    def open_excalib_window(self):
+        if getattr(self, "_excalib_window", None) is not None:
+            try:
+                if self._excalib_window.win.winfo_exists():
+                    self._excalib_window.win.lift(); return
+            except tk.TclError:
+                pass
+        self._excalib_window = ExtruderCalibWindow(self.root, self)
+
     def open_jog_window(self):
         if self._jog_window is not None:
             try:
@@ -2513,6 +3017,8 @@ class LauncherGui:
             self.open_teach2p_window(); return
         if item["command"] == "__circle__":
             self.open_circle_window(); return
+        if item["command"] == "__excalib__":
+            self.open_excalib_window(); return
         # 그래프를 한 번만 조회해서 아래 판정에 전부 재사용한다.
         # (예전엔 버튼 한 번 누를 때마다 blocking probe를 최대 4번 돌려 몇 초씩 멈췄다.)
         nodes = self.live_nodes()
@@ -2568,6 +3074,8 @@ def print_dry_run():
             print("  [Teach Bed 2-Point GUI 창 열기]")
         elif item["command"] == "__circle__":
             print("  [원 그리기 설정 창 열기]")
+        elif item["command"] == "__excalib__":
+            print("  [압출 캘리브레이션 창 열기]")
         else:
             print(build_shell_script(item["command"]))
         print()
