@@ -809,7 +809,11 @@ class DrawCircleWindow:
         self.summary_var = tk.StringVar(value="")
         self.zcorr_var = tk.DoubleVar(value=0.0)
         self.zcorr_status_var = tk.StringVar(value="")
+        self.autoex_var = tk.BooleanVar(value=False)
+        self.exrate_var = tk.IntVar(value=2800)
+        self.leadin_var = tk.DoubleVar(value=0.0)
         self._load_zcorr()
+        self._load_extruder()
         self._build_ui()
         self._refresh()
 
@@ -869,6 +873,24 @@ class DrawCircleWindow:
                   "판 평면 기준. 10 = 공중 확인")
         self._row(f, "속도", self.speed_var, 0.5, 30.0, 0.5, "mm/s")
 
+        # ── 자동 압출 ──
+        tk.Frame(f, bg=BORDER, height=1).pack(fill="x", pady=(10, 6))
+        ar = tk.Frame(f, bg=BG_DARK)
+        ar.pack(fill="x", pady=2)
+        tk.Label(ar, text="자동 압출", width=10, anchor="w",
+                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        ttk.Checkbutton(ar, text="경로 시작에 켜고 끝나면 끔",
+                        variable=self.autoex_var,
+                        command=self._refresh).pack(side="left")
+        self._row(f, "압출 속도", self.exrate_var, 0, 20000, 50, "steps/s",
+                  "2600~2950이 적당 (2026-08-10 실측)")
+        self._row(f, "lead-in", self.leadin_var, 0.0, 20.0, 0.5, "초",
+                  "경로 시작 전 미리 압출 — 선 앞부분 비는 것 방지")
+        tk.Label(f, text="⚠️ 체크를 끄면 예전처럼 [Extruder 키보드]로 사람이 잡습니다.\n"
+                         "   켜면 실패·중단·예외 어느 쪽이든 스크립트가 반드시 끕니다.",
+                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 8),
+                 justify="left").pack(anchor="w")
+
         # ── Z 보정 (판 전체) ──
         # 시작 높이와 다른 값이다. 시작 높이는 이번 실행에만 쓰는 띄움이고,
         # 이건 "교시된 평면 자체가 몇 mm 틀렸나"라 저장되고 모든 도구가 같이 따라온다.
@@ -912,6 +934,17 @@ class DrawCircleWindow:
             sys.path.insert(0, path)
         import bed_config_io
         return bed_config_io
+
+    def _load_extruder(self):
+        """bed_config의 extruder 값을 창 기본값으로 가져온다 (여기서 저장은 안 한다)."""
+        try:
+            io = self._bed_io()
+            ex = (io.load_config(self._bed_config_path()).get("extruder", {}) or {})
+            self.exrate_var.set(int(ex.get("rate", 2800) or 2800))
+            self.leadin_var.set(float(ex.get("lead_in_sec", 0.0) or 0.0))
+            self.autoex_var.set(bool(ex.get("enabled", False)))
+        except Exception:                              # noqa: BLE001 - 기본값으로 진행
+            pass
 
     def _load_zcorr(self):
         try:
@@ -1013,6 +1046,16 @@ class DrawCircleWindow:
             parts.append(f'--spiral-turns {int(self.turns_var.get())}')
         elif n > 1:
             parts += [f'--layers {n}', f'--layer-height {lh:g}']
+        # ⚠️ 검사(dry-run)에서는 압출을 절대 켜지 않는다 — 로봇이 안 움직이는데
+        #    재료만 나오면 노즐 밑에 그대로 쌓인다.
+        if self.autoex_var.get() and not dry:
+            try:
+                parts += [f'--extrude', f'--rate {int(self.exrate_var.get())}',
+                          f'--lead-in {float(self.leadin_var.get()):g}']
+            except (tk.TclError, ValueError):
+                messagebox.showerror("값 오류", "압출 속도/lead-in을 확인하세요."); return
+        else:
+            parts.append('--no-extrude')
         if dry:
             parts.append('--dry-run')
         inner = f'cd "{HOME}/cubemars_ros2_control" && ' + " ".join(parts)
