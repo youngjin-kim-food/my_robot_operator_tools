@@ -805,6 +805,9 @@ class DrawCircleWindow:
         self.hover_var = tk.DoubleVar(value=10.0)      # mm
         self.speed_var = tk.DoubleVar(value=5.0)       # mm/s
         self.summary_var = tk.StringVar(value="")
+        self.zcorr_var = tk.DoubleVar(value=0.0)
+        self.zcorr_status_var = tk.StringVar(value="")
+        self._load_zcorr()
         self._build_ui()
         self._refresh()
 
@@ -853,6 +856,25 @@ class DrawCircleWindow:
                   "판 평면 기준. 10 = 공중 확인")
         self._row(f, "속도", self.speed_var, 0.5, 30.0, 0.5, "mm/s")
 
+        # ── Z 보정 (판 전체) ──
+        # 시작 높이와 다른 값이다. 시작 높이는 이번 실행에만 쓰는 띄움이고,
+        # 이건 "교시된 평면 자체가 몇 mm 틀렸나"라 저장되고 모든 도구가 같이 따라온다.
+        tk.Frame(f, bg=BORDER, height=1).pack(fill="x", pady=(10, 6))
+        zr = tk.Frame(f, bg=BG_DARK)
+        zr.pack(fill="x", pady=2)
+        tk.Label(zr, text="Z 보정", width=10, anchor="w",
+                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        ttk.Spinbox(zr, from_=-10.0, to=10.0, increment=0.1,
+                    textvariable=self.zcorr_var, width=8).pack(side="left", padx=4)
+        tk.Label(zr, text="mm", fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        _btn(zr, "저장", self._save_zcorr).pack(side="left", padx=8)
+        tk.Label(zr, textvariable=self.zcorr_status_var, fg=TEXT_DIM, bg=BG_DARK,
+                 font=("Sans", 8)).pack(side="left", padx=(8, 0))
+        tk.Label(f, text="판 전체를 올리는(+) / 내리는(−) 값. 저장하면 Run Stacking·STL도 같이 따라옵니다.\n"
+                         "위의 [시작 높이]는 이번 실행에만 쓰는 띄움이고, 이건 교시 평면 자체의 보정입니다.",
+                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 8),
+                 justify="left").pack(anchor="w")
+
         tk.Label(f, textvariable=self.summary_var, fg=GREEN, bg=BG_DARK,
                  font=("Monospace", 10), justify="left").pack(anchor="w", pady=(12, 4))
 
@@ -865,6 +887,47 @@ class DrawCircleWindow:
         _btn(b, "닿는지만 검사", lambda: self._run(dry=True)).pack(side="left")
         _btn(b, "그리기", lambda: self._run(dry=False)).pack(side="left", padx=8)
         _btn(b, "닫기", self.win.destroy).pack(side="right")
+
+    # ⚠️ 읽기·쓰기 모두 cubemars의 bed_config_io를 쓴다. 여기서 yaml을 직접 다루면
+    #    bed_config.yaml의 주석(안전 설명)이 통째로 날아간다.
+    def _bed_config_path(self):
+        return os.path.join(HOME, "cubemars_ros2_control", "config", "bed_config.yaml")
+
+    def _bed_io(self):
+        path = os.path.join(HOME, "cubemars_ros2_control", "scripts")
+        if path not in sys.path:
+            sys.path.insert(0, path)
+        import bed_config_io
+        return bed_config_io
+
+    def _load_zcorr(self):
+        try:
+            io = self._bed_io()
+            self.zcorr_var.set(io.get_z_correction_mm(io.load_config(self._bed_config_path())))
+            self.zcorr_status_var.set("(저장된 값)")
+        except Exception as exc:                      # noqa: BLE001
+            self.zcorr_status_var.set(f"읽기 실패: {exc}")
+
+    def _save_zcorr(self):
+        try:
+            mm = float(self.zcorr_var.get())
+        except (tk.TclError, ValueError):
+            messagebox.showerror("값 오류", "숫자를 확인하세요."); return
+        try:
+            io = self._bed_io()
+            path = self._bed_config_path()
+            cfg = io.load_config(path)
+            saved = io.set_z_correction_mm(cfg, mm)
+            io.save_config(path, cfg)
+        except ValueError as exc:
+            messagebox.showerror("범위 초과", str(exc)); return
+        except Exception as exc:                      # noqa: BLE001
+            messagebox.showerror("저장 실패", str(exc)); return
+        self.zcorr_status_var.set(f"저장됨 {saved:+.2f}mm")
+        messagebox.showinfo(
+            "Z 보정 저장",
+            f"bed_config.yaml 에 {saved:+.3f} mm 로 저장했습니다.\n\n"
+            "원 그리기 / Run Stacking / STL 궤적이 다음 실행부터 같이 따라옵니다.")
 
     def _refresh(self):
         try:
