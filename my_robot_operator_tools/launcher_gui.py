@@ -1031,10 +1031,11 @@ class ExtruderCalibWindow:
         dr.pack(fill="x", pady=2)
         tk.Label(dr, text="방향", width=10, anchor="w",
                  fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
-        for value, text in ((1, "1 (기본)"), (0, "0")):
+        for value, text in ((1, "1 = 압출"), (0, "0 = 역방향")):
             ttk.Radiobutton(dr, text=text, value=value,
                             variable=self.direction_var).pack(side="left", padx=(0, 8))
-        tk.Label(dr, text="재료가 안 나오고 빨려들면 반대로",
+        # 1 = 미는 방향 (2026-08-05 실측). extruder_params.yaml / extruder_keyboard.py 와 같은 약속.
+        tk.Label(dr, text="캘리브레이션은 항상 1. 0으로 재면 재료가 빨려들어가 무게가 안 나온다",
                  fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 8)).pack(side="left", padx=(10, 0))
 
         # ── 진행 ──
