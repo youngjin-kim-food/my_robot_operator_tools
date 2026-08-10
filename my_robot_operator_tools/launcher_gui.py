@@ -246,6 +246,19 @@ COMMANDS = [
         ),
     },
     {
+        "label": "스탠바이 이동",
+        "description": "교시된 중간 위치로만 이동하고 끝낸다 (판은 안 건드림).\n"
+                       "그리기 전에 여기 나와서 압출을 미리 걸어 안정시키는 용도.\n"
+                       "그래야 첫 층 시작부에 재료가 안 나오는 구간이 안 생긴다.\n"
+                       "⚠️ [중간 위치 교시]가 안 돼 있으면 베드 교시 자세로 간다 —\n"
+                       "   그건 노즐이 판에 붙어 있어서 압출하면 판에 쏟는다.",
+        "title": "스탠바이 이동",
+        "command": (
+            f'cd "{HOME}/cubemars_ros2_control" && '
+            f'python3 scripts/verify_bed_z.py --standby'
+        ),
+    },
+    {
         "label": "Bed Z 긋기",
         "description": "판 위 일정 높이를 유지하며 베드 u축·v축으로 한 줄씩 긋는다 (십자).\n"
                        "종이를 깔고 보면 어디가 뜨고 어디가 닿는지 구간이 다 보인다.\n"
@@ -449,7 +462,7 @@ NODE_CHECKS = {
 }
 
 TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI",
-                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "Bed Z 검증", "베드 코너 순회", "중간 위치 교시",
+                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "Bed Z 검증", "베드 코너 순회", "중간 위치 교시", "스탠바이 이동",
                      "Bed Z 긋기", "경로 녹화", "경로 재생", "경로 재생 (공중)", "원 그리기", "원 그리기 (공중)"}
 
 STOP_PATTERNS = {
@@ -554,7 +567,7 @@ WORKFLOW = [
     },
     {"section": "2. Planning", "items": ["MoveIt Launch"]},
     {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "중간 위치 교시", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "베드 코너 순회", "Bed Z 검증", "Bed Z 긋기", "경로 녹화"]},
-    {"section": "4. 실행", "items": ["원 그리기 (공중)", "원 그리기", "Run Stacking", "경로 재생 (공중)", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
+    {"section": "4. 실행", "items": ["스탠바이 이동", "원 그리기 (공중)", "원 그리기", "Run Stacking", "경로 재생 (공중)", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
     {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "압출 캘리브레이션", "Logging GUI", "CAN Logging Status"]},
 ]
@@ -3040,7 +3053,9 @@ class LauncherGui:
                 self.status_var.set("Robot Launch를 먼저 실행하세요"); return
         # 로봇을 실제로 움직이는 것들 — Home Zero 중이면 막고, MoveIt을 요구한다.
         # 경로 재생은 높이 트림에 야코비안(=/compute_fk)이 필요해서 MoveIt이 있어야 한다.
-        motion_labels = {"원 그리기", "원 그리기 (공중)", "Run Stacking", "경로 재생 (공중)", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"}
+        # 스탠바이 이동도 여기 넣는다 — PlanarMotionNode 생성자가 MoveIt 서비스를
+        # 기다리므로 MoveIt 없이 누르면 터미널이 조용히 멈춘 것처럼 보인다.
+        motion_labels = {"원 그리기", "원 그리기 (공중)", "Run Stacking", "경로 재생 (공중)", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)", "스탠바이 이동"}
         if item["label"] in motion_labels:
             if home_zero_active():
                 self.status_var.set(f"Home Zero 실행 중 — 완료 후 {item['label']} 가능")
