@@ -220,6 +220,21 @@ COMMANDS = [
         ),
     },
     {
+        "label": "베드 평면 교정",
+        "description": "종이 테스트 5지점으로 **평면을 다시 재서 교시값을 고친다**.\n"
+                       "손으로 짚은 평면은 각도 오차가 4°인데(누르는 힘 편차 ~1mm /\n"
+                       "판 55mm), 로봇이 0.1mm씩 내려가며 재면 0.2°가 된다.\n"
+                       "[Bed Z 검증]과 조작은 같다 — ↓로 내리다 종이가 끌리면 t.\n"
+                       "차이는 결과를 저장하느냐다 (확인 후 y/N).\n"
+                       "⚠️ 법선·축·원점·노즐 자세를 같이 갱신하고 Z 보정은 0으로 돌린다.\n"
+                       "   경사 베드에서 특히 필요 — 5° 같은 낮은 각도는 이걸 거쳐야 유효.",
+        "title": "베드 평면 교정 (종이 프로브)",
+        "command": (
+            f'cd "{HOME}/cubemars_ros2_control" && '
+            f'python3 scripts/verify_bed_z.py --fit-plane'
+        ),
+    },
+    {
         "label": "중간 위치 교시",
         "description": "판으로 가는 길목 자세를 저장한다. 로봇을 안 움직인다.\n"
                        "[Bed Free ON]으로 흐물하게 만들고 손으로 자세를 잡은 뒤 Enter.\n"
@@ -488,7 +503,7 @@ PROCESS_WRAPPER_HINTS = (
 )
 
 TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI",
-                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "Bed Z 검증", "베드 코너 순회", "중간 위치 교시", "스탠바이 이동",
+                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "Bed Z 검증", "베드 평면 교정", "베드 코너 순회", "중간 위치 교시", "스탠바이 이동",
                      "Bed Z 긋기", "경로 녹화", "경로 재생", "경로 재생 (공중)", "원 그리기", "원 그리기 (공중)"}
 
 STOP_PATTERNS = {
@@ -651,7 +666,7 @@ WORKFLOW = [
         ],
     },
     {"section": "2. Planning", "items": ["MoveIt Launch"]},
-    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "중간 위치 교시", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "베드 코너 순회", "Bed Z 검증", "Bed Z 긋기", "경로 녹화"]},
+    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "중간 위치 교시", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "베드 코너 순회", "Bed Z 검증", "베드 평면 교정", "Bed Z 긋기", "경로 녹화"]},
     {"section": "4. 실행", "items": ["스탠바이 이동", "원 그리기 (공중)", "원 그리기", "Run Stacking", "경로 재생 (공중)", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
     {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "압출 캘리브레이션", "Logging GUI", "CAN Logging Status"]},

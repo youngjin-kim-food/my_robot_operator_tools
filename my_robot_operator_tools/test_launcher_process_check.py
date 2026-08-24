@@ -17,7 +17,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from my_robot_operator_tools.launcher_gui import (  # noqa: E402
-    NODE_CHECKS, PROCESS_CHECKS, PROCESS_WRAPPER_HINTS,
+    COMMANDS, NODE_CHECKS, PROCESS_CHECKS, PROCESS_WRAPPER_HINTS,
+    TERMINAL_COMMANDS, WORKFLOW,
     find_ghost_labels, process_snapshot, snapshot_has,
 )
 
@@ -121,13 +122,49 @@ def test_snapshot_excludes_self():
         check("자기 PID 줄이 빠져 있다", me not in snap, me[:56])
 
 
+def test_button_wiring():
+    """워크플로에 올린 버튼이 실제로 존재하는지. 오타는 조용히 사라진다."""
+    print("[배선] 버튼 라벨이 서로 맞는지")
+    labels = [c["label"] for c in COMMANDS]
+    dup = {x for x in labels if labels.count(x) > 1}
+    check("COMMANDS에 중복 라벨 없음", not dup, str(dup))
+    known = set(labels)
+    missing = [(sec["section"], it) for sec in WORKFLOW
+               for it in sec["items"] if it not in known]
+    check("WORKFLOW의 항목이 전부 COMMANDS에 있다", not missing, str(missing))
+    orphan = sorted(TERMINAL_COMMANDS - known)
+    check("TERMINAL_COMMANDS가 전부 실재하는 버튼", not orphan, str(orphan))
+
+
+def test_plane_calibration_button():
+    """종이 프로브 평면 교정 — 로봇 앞에서 터미널을 못 치니 버튼이어야 한다."""
+    print("[평면 교정 버튼] 있고, 플래그가 붙어 있고, 터미널로 뜬다")
+    item = next((c for c in COMMANDS if c["label"] == "베드 평면 교정"), None)
+    check("버튼이 있다", item is not None)
+    if item is None:
+        return
+    check("--fit-plane 이 붙어 있다", "--fit-plane" in item["command"],
+          item["command"][-46:])
+    check("verify_bed_z.py 를 부른다", "verify_bed_z.py" in item["command"])
+    check("터미널 창으로 뜬다 (키 입력을 받는다)",
+          "베드 평면 교정" in TERMINAL_COMMANDS)
+    check("Teaching 절에 있다",
+          any("베드 평면 교정" in sec["items"] for sec in WORKFLOW
+              if sec["section"].startswith("3.")))
+    verify = next(c for c in COMMANDS if c["label"] == "Bed Z 검증")
+    check("[Bed Z 검증]은 여전히 플래그 없음 (확인 전용)",
+          "--fit-plane" not in verify["command"])
+
+
 def main():
     for fn in (test_real_process_counts,
                test_terminal_wrapper_is_not_the_program,
                test_ghost_detection,
                test_ghost_case_that_actually_happened,
                test_every_node_check_has_a_process_pattern,
-               test_snapshot_excludes_self):
+               test_snapshot_excludes_self,
+               test_button_wiring,
+               test_plane_calibration_button):
         fn()
         print()
     print(f"{OK}개 통과, {FAIL}개 실패")
