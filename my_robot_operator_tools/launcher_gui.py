@@ -461,6 +461,32 @@ NODE_CHECKS = {
     "Extruder Launch": "/extruder_serial_node",   # 두 번 누르면 "이미 실행 중"
 }
 
+# ⚠️ 실행 여부는 **프로세스**로 판정한다 (2026-08-24).
+#
+# 예전에는 NODE_CHECKS만 보고 ROS 그래프에 노드가 있으면 "실행 중"으로 판정했다.
+# 그런데 비정상 종료한 노드는 ROS2 데몬 캐시에 **유령**으로 남아 `ros2 node list`에
+# 계속 뜬다. 그래서 실제로는 안 떠 있는데 런처가 "이미 실행 중"이라며 버튼을 막았고,
+# 증상은 "눌러도 아무 일도 안 일어남"이었다 (2026-08-10에만 두 번).
+#
+# 패턴은 런치 파일이 아니라 **실행 파일 이름**으로 잡는다. 런치 파일 문자열은 그걸
+# 띄운 터미널 창의 커맨드라인에도 들어 있어서, GUI가 죽고 터미널만 남아도 살아 있는
+# 것으로 보인다. 같은 이유로 터미널 껍데기(bash -c 등)는 아래에서 걸러낸다.
+PROCESS_CHECKS = {
+    "Robot Launch": "ros2_control_node",
+    "MoveIt Launch": "move_group",
+    "Logging GUI": "logging_gui",
+    "Extruder GUI": "extruder_gui",
+    "Extruder Node": "extruder_serial_node",
+    "Extruder Launch": "extruder_serial_node",
+}
+
+# 이 문자열이 들어간 커맨드라인은 "그 명령을 시키는 껍데기"지 그 프로그램 자체가
+# 아니다. 프로그램이 죽어도 껍데기는 남아 있을 수 있어서 살아 있는 것처럼 보인다.
+PROCESS_WRAPPER_HINTS = (
+    "bash -c", "sh -c", "gnome-terminal", "x-terminal-emulator", "konsole",
+    "xfce4-terminal", "mate-terminal", "tilix", "xterm",
+)
+
 TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI",
                      "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "Bed Z 검증", "베드 코너 순회", "중간 위치 교시", "스탠바이 이동",
                      "Bed Z 긋기", "경로 녹화", "경로 재생", "경로 재생 (공중)", "원 그리기", "원 그리기 (공중)"}
@@ -503,16 +529,75 @@ LAUNCHER_PROCESS_PATTERNS = [
 ]
 
 
-def process_running(pattern, timeout_sec=1.0):
+def process_snapshot(timeout_sec=1.5):
+    """지금 돌고 있는 프로세스의 커맨드라인 목록. 실패하면 None.
+
+    한 번의 `ps`로 전부 받아서 파이썬에서 맞춘다. 라벨마다 pgrep을 돌리면 상태
+    갱신(2.5초)마다 서브프로세스를 6개씩 띄우게 되고, 그 사이에 프로세스가
+    떴다 지는 경우 판정이 서로 어긋난다.
+
+    ⚠️ 런처 자신은 뺀다. 자기 커맨드라인을 자기가 매칭하는 사고는 실제로 있었다.
+    """
     try:
         result = subprocess.run(
-            ["pgrep", "-f", pattern],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=timeout_sec, check=False,
+            ["ps", "-eo", "pid=,args="],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, timeout=timeout_sec, check=False,
         )
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if result.returncode != 0:
+        return None
+    self_pid = os.getpid()
+    out = []
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        pid_str, _, args = line.partition(" ")
+        try:
+            pid = int(pid_str)
+        except ValueError:
+            continue
+        if pid == self_pid:
+            continue
+        out.append(args.strip())
+    return out
+
+
+def find_ghost_labels(nodes, procs):
+    """그래프에는 있는데 프로세스가 없는 라벨 — 유령 노드.
+
+    이걸 찾아서 알려주는 것이 요점이다. 예전에는 유령을 "실행 중"으로 읽고 버튼만
+    막아서, 사용자에게는 "눌러도 아무 일도 안 일어남"으로 보였다.
+    """
+    if nodes is None or procs is None:
+        return []
+    out = []
+    for label, target in NODE_CHECKS.items():
+        pattern = PROCESS_CHECKS.get(label)
+        if pattern is None:
+            continue
+        if target in nodes and not snapshot_has(procs, pattern):
+            out.append(label)
+    return out
+
+
+def snapshot_has(snapshot, pattern):
+    """스냅샷에 그 프로그램이 **실제로** 돌고 있는가.
+
+    터미널 껍데기(bash -c "... ros2 run ...")는 세지 않는다 — 프로그램이 죽어도
+    껍데기는 남아서 살아 있는 것처럼 보이기 때문이다.
+    """
+    if not snapshot or not pattern:
         return False
-    return result.returncode == 0
+    for args in snapshot:
+        if pattern not in args:
+            continue
+        if any(hint in args for hint in PROCESS_WRAPPER_HINTS):
+            continue
+        return True
+    return False
 
 
 def pids_for_pattern(pattern, timeout_sec=1.0):
@@ -2187,6 +2272,10 @@ class LauncherGui:
         # /extruder/status 를 추가로 보고 싶은 창들이 등록한다 (압출 캘리브레이션의
         # MOVE DONE 대기). 창이 여러 개여도 구독은 하나로 유지된다.
         self.extruder_status_listeners = []
+        # 실행 판정용 프로세스 스냅샷 (ps 한 번을 여러 판정이 나눠 쓴다)
+        self._procs_cache = None
+        self._procs_cache_at = 0.0
+        self._ghosts_shown = set()
         # Robot Launch 시 CAN CSV 로깅 자동 시작 여부 (기본 OFF — 로그가 수 GB로 커짐)
         self.can_logging_var = tk.BooleanVar(value=False)
 
@@ -3057,7 +3146,20 @@ class LauncherGui:
         except Exception:
             return None
 
-    def node_up(self, label, nodes=None):
+    def node_up(self, label, nodes=None, procs=None):
+        """실행 중인가. **프로세스가 1순위**, ROS 그래프는 보조다.
+
+        그래프만 보면 유령 노드(데몬 캐시에 남은 죽은 노드)를 실행 중으로 읽는다.
+        그래서 프로세스 패턴이 있는 라벨은 프로세스로 판정하고, 패턴이 없는 것만
+        예전처럼 그래프로 본다.
+        """
+        pattern = PROCESS_CHECKS.get(label)
+        if pattern is not None:
+            if procs is None:
+                procs = self.process_snapshot_cached()
+            if procs is not None:
+                return snapshot_has(procs, pattern)
+            # ps 자체가 실패한 드문 경우에만 그래프로 물러선다.
         target = NODE_CHECKS.get(label)
         if target is None:
             return False
@@ -3065,18 +3167,49 @@ class LauncherGui:
             nodes = self.live_nodes()
         return nodes is not None and target in nodes
 
+    def process_snapshot_cached(self, max_age_sec=1.0):
+        """짧은 시간 안의 재조회는 같은 스냅샷을 쓴다.
+
+        버튼 한 번에 node_up이 여러 번 불린다. 그때마다 ps를 새로 띄우면 느리고,
+        호출 사이에 프로세스가 바뀌면 판정끼리 어긋난다.
+        """
+        now = time.time()
+        if (self._procs_cache is not None
+                and now - self._procs_cache_at <= max_age_sec):
+            return self._procs_cache
+        snap = process_snapshot()
+        if snap is not None:
+            self._procs_cache = snap
+            self._procs_cache_at = now
+        return snap
+
+    def ghost_labels(self, nodes, procs):
+        return find_ghost_labels(nodes, procs)
+
     def refresh_state(self):
         nodes = self.live_nodes()
-        if nodes is None:
-            # 그래프 조회 실패 — 전부 OFF로 깜빡이게 두지 말고 이전 표시를 유지한다.
+        # 프로세스 스냅샷을 이 틱에서 한 번만 뜬다 — 아래 판정 전부가 같은 순간을 본다.
+        procs = self.process_snapshot_cached(max_age_sec=0.0)
+        if nodes is None and procs is None:
+            # 둘 다 실패 — 전부 OFF로 깜빡이게 두지 말고 이전 표시를 유지한다.
             self.root.after(REFRESH_PERIOD_MS, self.refresh_state)
             return
 
-        robot_ok = self.node_up("Robot Launch", nodes)
-        moveit_ok = self.node_up("MoveIt Launch", nodes)
-        log_ok = self.node_up("Logging GUI", nodes)
-        ext_gui_ok = self.node_up("Extruder GUI", nodes)
-        ext_node_ok = self.node_up("Extruder Node", nodes)
+        robot_ok = self.node_up("Robot Launch", nodes, procs)
+        moveit_ok = self.node_up("MoveIt Launch", nodes, procs)
+        log_ok = self.node_up("Logging GUI", nodes, procs)
+        ext_gui_ok = self.node_up("Extruder GUI", nodes, procs)
+        ext_node_ok = self.node_up("Extruder Node", nodes, procs)
+
+        # 유령 노드는 조용히 넘어가면 안 된다 — 예전에 "눌러도 아무 일도 안 일어남"의
+        # 정체가 이것이었다. 무엇을 하면 되는지까지 같이 알려준다.
+        ghosts = self.ghost_labels(nodes, procs)
+        if set(ghosts) != self._ghosts_shown:
+            self._ghosts_shown = set(ghosts)
+            if ghosts:
+                self.status_var.set(
+                    f"유령 노드: {', '.join(ghosts)} — 그래프에만 남아 있습니다. "
+                    "터미널에서 `ros2 daemon stop` 하면 사라집니다 (실행에는 지장 없음)")
 
         self.stop_buttons["Robot Launch"].configure(state="normal" if robot_ok else "disabled")
         self.stop_buttons["MoveIt Launch"].configure(state="normal" if moveit_ok else "disabled")
@@ -3085,7 +3218,8 @@ class LauncherGui:
         # 압출기 노드는 Robot Launch가 띄운 것일 수도 있다. 그때는 Robot Launch를
         # 세워야 같이 내려가므로, 단독 실행 프로세스가 실제로 있을 때만 켠다.
         self.stop_buttons["Extruder Launch"].configure(
-            state="normal" if process_running(STOP_PATTERNS["Extruder Launch"]) else "disabled")
+            state="normal" if snapshot_has(procs, PROCESS_CHECKS["Extruder Launch"])
+            else "disabled")
 
         self.robot_ready_var.set("ON" if robot_ok else "OFF")
         self.moveit_ready_var.set("ON" if moveit_ok else "OFF")
@@ -3188,11 +3322,12 @@ class LauncherGui:
         # 그래프를 한 번만 조회해서 아래 판정에 전부 재사용한다.
         # (예전엔 버튼 한 번 누를 때마다 blocking probe를 최대 4번 돌려 몇 초씩 멈췄다.)
         nodes = self.live_nodes()
+        procs = self.process_snapshot_cached(max_age_sec=0.0)
         rl = {"Robot Launch", "Robot Launch 50Hz", "Robot Launch 20Hz"}
-        robot_ok = self.node_up("Robot Launch", nodes)
+        robot_ok = self.node_up("Robot Launch", nodes, procs)
         if item["label"] in rl and robot_ok:
             self.status_var.set("이미 실행 중: Robot Launch"); return
-        if item["label"] in NODE_CHECKS and self.node_up(item["label"], nodes):
+        if item["label"] in NODE_CHECKS and self.node_up(item["label"], nodes, procs):
             self.status_var.set(f"이미 실행 중: {item['label']}"); return
         if item["label"] not in rl:
             # 로봇 없이도 되는 것들. Extruder Launch는 로봇을 못 쓸 때

@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""런처 실행 판정 시험 — 유령 노드 대응 (ROS·하드웨어 불필요).
+
+    python3 my_robot_operator_tools/test_launcher_process_check.py
+
+비정상 종료한 노드는 ROS2 데몬 캐시에 남아 `ros2 node list`에 계속 뜬다. 런처가
+그걸 "실행 중"으로 읽어 버튼을 막았고, 사용자에게는 "눌러도 아무 일도 안 일어남"으로
+보였다 (2026-08-10에만 두 번). 여기서 못 박는 것:
+
+  1. 그래프에 있어도 **프로세스가 없으면 꺼진 것**이다
+  2. 터미널 껍데기는 프로세스로 세지 않는다 (프로그램이 죽어도 껍데기는 남는다)
+  3. 그 상황을 **유령으로 이름 붙여 알려준다** — 조용히 넘어가지 않는다
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from my_robot_operator_tools.launcher_gui import (  # noqa: E402
+    NODE_CHECKS, PROCESS_CHECKS, PROCESS_WRAPPER_HINTS,
+    find_ghost_labels, process_snapshot, snapshot_has,
+)
+
+OK = FAIL = 0
+
+
+def check(name, cond, extra=""):
+    global OK, FAIL
+    if cond:
+        OK += 1
+        print(f"  [OK]   {name}" + (f"  {extra}" if extra else ""))
+    else:
+        FAIL += 1
+        print(f"  [FAIL] {name}" + (f"  {extra}" if extra else ""))
+
+
+REAL = [
+    "/opt/ros/humble/lib/controller_manager/ros2_control_node --ros-args -r __ns:=/",
+    "/opt/ros/humble/lib/moveit_ros_move_group/move_group --ros-args",
+    "/usr/bin/python3 /home/x/ros2_ws/install/.../extruder_serial_node",
+]
+WRAPPERS = [
+    'gnome-terminal -- bash -c "ros2 launch my_robot_ros2_control my_robot.launch.py"',
+    'bash -c ros2 run my_robot_operator_tools logging_gui; exec bash',
+    'xterm -e ros2 run my_robot_operator_tools extruder_gui',
+]
+
+
+def test_real_process_counts():
+    print("[기본] 진짜 프로세스는 실행 중으로 센다")
+    check("ros2_control_node", snapshot_has(REAL, "ros2_control_node"))
+    check("move_group", snapshot_has(REAL, "move_group"))
+    check("extruder_serial_node", snapshot_has(REAL, "extruder_serial_node"))
+    check("없는 것은 False", not snapshot_has(REAL, "logging_gui"))
+    check("빈 스냅샷", not snapshot_has([], "move_group"))
+    check("None 스냅샷", not snapshot_has(None, "move_group"))
+    check("빈 패턴", not snapshot_has(REAL, ""))
+
+
+def test_terminal_wrapper_is_not_the_program():
+    print("[껍데기] 터미널이 그 명령을 들고 있어도 프로그램은 아니다")
+    for w in WRAPPERS:
+        for pat in ("my_robot.launch.py", "logging_gui", "extruder_gui"):
+            if pat in w:
+                check(f"{pat} in 껍데기 → False", not snapshot_has([w], pat),
+                      w[:44] + "...")
+    check("껍데기만 있으면 전부 False",
+          not any(snapshot_has(WRAPPERS, p) for p in PROCESS_CHECKS.values()))
+    check("껍데기 + 진짜가 섞이면 True",
+          snapshot_has(WRAPPERS + REAL, "ros2_control_node"))
+
+
+def test_ghost_detection():
+    print("[유령] 그래프에만 있고 프로세스가 없으면 유령")
+    all_nodes = set(NODE_CHECKS.values())
+    ghosts = find_ghost_labels(all_nodes, [])
+    check("프로세스가 하나도 없으면 전 라벨이 유령",
+          set(ghosts) == set(PROCESS_CHECKS), f"{len(ghosts)}개")
+    ghosts = find_ghost_labels(all_nodes, REAL)
+    check("Robot/MoveIt/Extruder가 진짜면 유령 아님",
+          "Robot Launch" not in ghosts and "MoveIt Launch" not in ghosts
+          and "Extruder Node" not in ghosts, str(ghosts))
+    check("Logging GUI는 프로세스가 없으니 유령", "Logging GUI" in ghosts)
+    check("그래프가 비면 유령 없음", find_ghost_labels(set(), REAL) == [])
+    check("그래프 조회 실패면 판정 보류", find_ghost_labels(None, REAL) == [])
+    check("ps 실패면 판정 보류", find_ghost_labels(all_nodes, None) == [])
+
+
+def test_ghost_case_that_actually_happened():
+    print("[재현] 8/10에 실제로 겪은 상황")
+    # extruder_serial_node 가 비정상 종료 → 그래프에는 남고 프로세스는 없다
+    nodes = {"/extruder_serial_node"}
+    procs = ["/usr/bin/python3 /opt/ros/humble/bin/ros2 topic echo /extruder/status"]
+    check("예전 방식(그래프)이라면 '실행 중'으로 읽었을 상황",
+          "/extruder_serial_node" in nodes)
+    check("프로세스 판정은 꺼짐", not snapshot_has(procs, "extruder_serial_node"))
+    ghosts = find_ghost_labels(nodes, procs)
+    check("유령으로 이름 붙는다",
+          "Extruder Node" in ghosts and "Extruder Launch" in ghosts, str(ghosts))
+
+
+def test_every_node_check_has_a_process_pattern():
+    print("[누락] 그래프로만 판정되는 라벨이 남아 있지 않은지")
+    missing = [k for k in NODE_CHECKS if k not in PROCESS_CHECKS]
+    check("NODE_CHECKS 전 항목에 프로세스 패턴이 있다", not missing, str(missing))
+    for label, pat in PROCESS_CHECKS.items():
+        check(f"{label}: 패턴이 껍데기 힌트와 안 겹친다",
+              not any(h in pat for h in PROCESS_WRAPPER_HINTS), pat)
+
+
+def test_snapshot_excludes_self():
+    print("[자기 자신] 스냅샷에 런처 자신의 PID는 없다")
+    snap = process_snapshot()
+    check("ps 가 돌긴 한다", snap is not None and len(snap) > 0,
+          f"{len(snap or [])}개")
+    if snap:
+        # 부모 셸의 커맨드라인에는 이 스크립트 이름이 들어 있다(정상). 걸러내는 것은
+        # **자기 PID 한 줄**이므로, 자기 커맨드라인과 완전히 같은 항목이 없는지를 본다.
+        with open("/proc/self/cmdline", "rb") as f:
+            me = f.read().decode(errors="replace").rstrip("\x00").replace("\x00", " ")
+        check("자기 PID 줄이 빠져 있다", me not in snap, me[:56])
+
+
+def main():
+    for fn in (test_real_process_counts,
+               test_terminal_wrapper_is_not_the_program,
+               test_ghost_detection,
+               test_ghost_case_that_actually_happened,
+               test_every_node_check_has_a_process_pattern,
+               test_snapshot_excludes_self):
+        fn()
+        print()
+    print(f"{OK}개 통과, {FAIL}개 실패")
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
