@@ -245,6 +245,19 @@ COMMANDS = [
         ),
     },
     {
+        "label": "중간 위치 자동",
+        "description": "손으로 잡지 말고 **교시된 판에서 계산**해서 저장한다.\n"
+                       "판 중앙 위 40mm, 노즐은 판 법선에 수직 — 판을 알면 도출되는 값이다.\n"
+                       "5지점까지 이탈이 가드(34°) 안에 드는지 검증하고 저장한다.\n"
+                       "⚠️ 로봇은 안 움직인다 (IK 조회 + 설정 저장만).\n"
+                       "⚠️ 4점 교시를 다시 하면 이것도 다시 눌러야 한다.",
+        "title": "중간 위치 자동 계산",
+        "command": (
+            f'cd "{HOME}/cubemars_ros2_control" && '
+            f'python3 scripts/teach_approach_pose.py --auto'
+        ),
+    },
+    {
         "label": "중간 위치 교시",
         "description": "판으로 가는 길목 자세를 저장한다. 로봇을 안 움직인다.\n"
                        "[Bed Free ON]으로 흐물하게 만들고 손으로 자세를 잡은 뒤 Enter.\n"
@@ -513,7 +526,7 @@ PROCESS_WRAPPER_HINTS = (
 )
 
 TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI",
-                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "Bed Z 검증", "베드 평면 교정", "베드 코너 순회", "중간 위치 교시", "스탠바이 이동",
+                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "중간 위치 자동", "Bed Z 검증", "베드 평면 교정", "베드 코너 순회", "중간 위치 교시", "스탠바이 이동",
                      "Bed Z 긋기", "경로 녹화", "경로 재생", "경로 재생 (공중)", "원 그리기", "원 그리기 (공중)"}
 
 STOP_PATTERNS = {
@@ -676,7 +689,7 @@ WORKFLOW = [
         ],
     },
     {"section": "2. Planning", "items": ["MoveIt Launch"]},
-    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "중간 위치 교시", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "베드 코너 순회", "Bed Z 검증", "베드 평면 교정", "Bed Z 긋기", "경로 녹화"]},
+    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "중간 위치 교시", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "중간 위치 자동", "베드 코너 순회", "Bed Z 검증", "베드 평면 교정", "Bed Z 긋기", "경로 녹화"]},
     {"section": "4. 실행", "items": ["스탠바이 이동", "원 그리기 (공중)", "원 그리기", "Run Stacking", "경로 재생 (공중)", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
     {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "압출 캘리브레이션", "Logging GUI", "CAN Logging Status"]},
