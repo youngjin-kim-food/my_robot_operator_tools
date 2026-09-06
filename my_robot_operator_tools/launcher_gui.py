@@ -273,6 +273,46 @@ COMMANDS = [
         ),
     },
     {
+        "label": "펠티어 중간 위치",
+        "description": "펠티어 판 기준 경유 자세를 **계산**해서 저장한다.\n"
+                       "판 중앙 위 40mm, 노즐은 판에 수직. 로봇은 안 움직인다.\n"
+                       "⚠️ 펠티어 교시 뒤에 반드시 한 번. 안 하면 경사 베드 시드로\n"
+                       "   IK가 가드에 걸려 원 그리기가 막힌다.",
+        "title": "펠티어 중간 위치 자동 계산",
+        "command": (
+            f'cd "{HOME}/cubemars_ros2_control" && '
+            f'python3 scripts/teach_approach_pose.py --auto --bed peltier'
+        ),
+    },
+    {
+        "label": "펠티어 원 그리기 (공중)",
+        "description": "펠티어 판 위 10mm 공중에서 원 궤적만 확인 (재료 안 나옴).\n"
+                       "활성 베드와 무관하게 **펠티어 설정**으로 그린다.\n"
+                       "처음엔 항상 이걸 먼저 — 판에 붙이기 전에 경로를 눈으로 본다.",
+        "title": "펠티어 원 그리기 (공중 10mm)",
+        "command": _report_run_command(
+            "peltier_circle_air",
+            "peltier_circle_air",
+            f'cd "{HOME}/cubemars_ros2_control" && '
+            f'python3 scripts/draw_circle.py --bed peltier --hover 10',
+            [f"{HOME}/cubemars_ros2_control/scripts/draw_circle.py"],
+        ),
+    },
+    {
+        "label": "펠티어 원 그리기",
+        "description": "펠티어 판에 붙여서 원을 그린다 (시작 높이 0).\n"
+                       "활성 베드와 무관하게 **펠티어 설정**으로 그린다.\n"
+                       "⚠️ [펠티어 원 그리기 (공중)]으로 먼저 확인할 것.",
+        "title": "펠티어 원 그리기",
+        "command": _report_run_command(
+            "peltier_circle",
+            "peltier_circle",
+            f'cd "{HOME}/cubemars_ros2_control" && '
+            f'python3 scripts/draw_circle.py --bed peltier',
+            [f"{HOME}/cubemars_ros2_control/scripts/draw_circle.py"],
+        ),
+    },
+    {
         "label": "Teach Bed 4-Point",
         "description": "베드 4개 홈에서 TCP 좌표를 저장하고 베드 평면/축을 보정.",
         "title": "Teach Bed 4-Point",
@@ -591,7 +631,7 @@ PROCESS_WRAPPER_HINTS = (
 )
 
 TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI",
-                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "베드 전환", "펠티어 교시", "중간 위치 자동", "Bed Z 검증", "베드 평면 교정", "베드 코너 순회", "중간 위치 교시", "스탠바이 이동",
+                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "베드 전환", "펠티어 교시", "펠티어 중간 위치", "펠티어 원 그리기", "펠티어 원 그리기 (공중)", "중간 위치 자동", "Bed Z 검증", "베드 평면 교정", "베드 코너 순회", "중간 위치 교시", "스탠바이 이동",
                      "Bed Z 긋기", "경로 녹화", "경로 재생", "경로 재생 (공중)", "원 그리기", "원 그리기 (공중)"}
 
 STOP_PATTERNS = {
@@ -754,7 +794,10 @@ WORKFLOW = [
         ],
     },
     {"section": "2. Planning", "items": ["MoveIt Launch"]},
-    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "중간 위치 교시", "베드 전환", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "펠티어 교시", "Teach Bed (Joints)", "중간 위치 자동", "베드 코너 순회", "Bed Z 검증", "베드 평면 교정", "Bed Z 긋기", "경로 녹화"]},
+    # 베드가 둘이라(경사/펠티어) 절을 나눈다. 3절은 **활성 베드**를 교시하고,
+    # 3b절은 펠티어 전용이다 — 섞여 있으면 어느 베드를 만지는지 헷갈린다.
+    {"section": "3. Teaching (활성 베드)", "items": ["Bed Free ON", "Bed Free OFF", "중간 위치 교시", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "중간 위치 자동", "베드 코너 순회", "Bed Z 검증", "베드 평면 교정", "Bed Z 긋기", "경로 녹화"]},
+    {"section": "3b. 펠티어 판", "items": ["베드 전환", "펠티어 교시", "펠티어 중간 위치", "펠티어 원 그리기 (공중)", "펠티어 원 그리기"]},
     {"section": "4. 실행", "items": ["스탠바이 이동", "원 그리기 (공중)", "원 그리기", "Run Stacking", "경로 재생 (공중)", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
     {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "압출 캘리브레이션", "Logging GUI", "CAN Logging Status"]},
@@ -3462,7 +3505,7 @@ class LauncherGui:
         # 경로 재생은 높이 트림에 야코비안(=/compute_fk)이 필요해서 MoveIt이 있어야 한다.
         # 스탠바이 이동도 여기 넣는다 — PlanarMotionNode 생성자가 MoveIt 서비스를
         # 기다리므로 MoveIt 없이 누르면 터미널이 조용히 멈춘 것처럼 보인다.
-        motion_labels = {"원 그리기", "원 그리기 (공중)", "Run Stacking", "경로 재생 (공중)", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)", "스탠바이 이동"}
+        motion_labels = {"원 그리기", "원 그리기 (공중)", "Run Stacking", "경로 재생 (공중)", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)", "스탠바이 이동", "펠티어 원 그리기", "펠티어 원 그리기 (공중)"}
         if item["label"] in motion_labels:
             if home_zero_active():
                 self.status_var.set(f"Home Zero 실행 중 — 완료 후 {item['label']} 가능")

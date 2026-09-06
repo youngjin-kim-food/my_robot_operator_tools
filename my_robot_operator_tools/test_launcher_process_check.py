@@ -186,6 +186,31 @@ def test_active_bed_wiring():
     check("--bed peltier 로 교시한다", "--bed peltier" in pe["command"])
 
 
+def test_peltier_section():
+    """펠티어 버튼은 **자기 절**에 모여 있고, 활성 베드와 무관하게 동작해야 한다."""
+    print("[펠티어 절] 버튼이 한 곳에 모여 있다")
+    sec = next((x for x in WORKFLOW if x["section"].startswith("3b.")), None)
+    check("3b 절이 있다", sec is not None, sec["section"] if sec else "")
+    if not sec:
+        return
+    labels = {c["label"] for c in COMMANDS}
+    for it in sec["items"]:
+        check(f"'{it}' 버튼 실재", it in labels)
+    teach = next(x for x in WORKFLOW if x["section"].startswith("3. "))
+    check("Teaching 절에 펠티어 항목이 안 섞여 있다",
+          not any("펠티어" in i for i in teach["items"]), str(teach["items"][:3]))
+
+    print("[펠티어 절] 활성 베드와 무관하게 펠티어를 쓴다")
+    for lbl in ("펠티어 교시", "펠티어 중간 위치",
+                "펠티어 원 그리기", "펠티어 원 그리기 (공중)"):
+        cmd = next(c for c in COMMANDS if c["label"] == lbl)["command"]
+        check(f"'{lbl}' 에 --bed peltier", "--bed peltier" in cmd)
+    air = next(c for c in COMMANDS if c["label"] == "펠티어 원 그리기 (공중)")["command"]
+    check("공중 버튼은 hover 10", "--hover 10" in air)
+    ground = next(c for c in COMMANDS if c["label"] == "펠티어 원 그리기")["command"]
+    check("판 버튼은 hover 지정 없음(기본 0)", "--hover" not in ground)
+
+
 def main():
     for fn in (test_real_process_counts,
                test_terminal_wrapper_is_not_the_program,
@@ -195,7 +220,8 @@ def main():
                test_snapshot_excludes_self,
                test_button_wiring,
                test_plane_calibration_button,
-               test_active_bed_wiring):
+               test_active_bed_wiring,
+               test_peltier_section):
         fn()
         print()
     print(f"{OK}개 통과, {FAIL}개 실패")
