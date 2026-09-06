@@ -208,6 +208,33 @@ COMMANDS = [
         "command": 'ros2 topic pub --once /bed_teach/free_drive std_msgs/msg/Bool "{data: false}"',
     },
     {
+        "label": "베드 전환",
+        "description": "경사 베드 ↔ 펠티어 판 전환. 두 베드는 **서로 독립**이라\n"
+                       "설정 파일이 따로 있고, 교시가 서로를 안 덮어쓴다.\n"
+                       "지금 어느 것이 활성인지와 각 베드의 교시 상태를 보여준다.\n"
+                       "⚠️ 교시가 없는 베드로는 전환하지 않는다 — 그 좌표로 인쇄하면\n"
+                       "   노즐이 엉뚱한 곳을 친다.\n"
+                       "새 베드 교시: [Teach Bed 4-Point] 전에 여기서 전환할 수 없으므로\n"
+                       "터미널에서 `teach_bed_four_points.py --bed peltier` 로 첫 교시.",
+        "title": "베드 전환 (경사 ↔ 펠티어)",
+        "command": (
+            f'cd "{HOME}/cubemars_ros2_control" && '
+            f'python3 scripts/switch_bed.py --toggle'
+        ),
+    },
+    {
+        "label": "펠티어 교시",
+        "description": "펠티어 판을 4점 교시한다 (경사 베드 설정을 안 건드림).\n"
+                       "첫 교시면 설정 파일을 새로 만든다 — 충돌·압출 설정은\n"
+                       "경사 베드에서 물려받고 교시값만 비운 상태로 시작한다.\n"
+                       "교시 후 [베드 전환]으로 활성화하면 모든 도구가 이걸 쓴다.",
+        "title": "펠티어 판 4점 교시",
+        "command": (
+            f'cd "{HOME}/cubemars_ros2_control" && '
+            f'python3 scripts/teach_bed_four_points.py --bed peltier'
+        ),
+    },
+    {
         "label": "Teach Bed 4-Point",
         "description": "베드 4개 홈에서 TCP 좌표를 저장하고 베드 평면/축을 보정.",
         "title": "Teach Bed 4-Point",
@@ -526,7 +553,7 @@ PROCESS_WRAPPER_HINTS = (
 )
 
 TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI",
-                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "중간 위치 자동", "Bed Z 검증", "베드 평면 교정", "베드 코너 순회", "중간 위치 교시", "스탠바이 이동",
+                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "베드 전환", "펠티어 교시", "중간 위치 자동", "Bed Z 검증", "베드 평면 교정", "베드 코너 순회", "중간 위치 교시", "스탠바이 이동",
                      "Bed Z 긋기", "경로 녹화", "경로 재생", "경로 재생 (공중)", "원 그리기", "원 그리기 (공중)"}
 
 STOP_PATTERNS = {
@@ -689,7 +716,7 @@ WORKFLOW = [
         ],
     },
     {"section": "2. Planning", "items": ["MoveIt Launch"]},
-    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "중간 위치 교시", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "중간 위치 자동", "베드 코너 순회", "Bed Z 검증", "베드 평면 교정", "Bed Z 긋기", "경로 녹화"]},
+    {"section": "3. Teaching", "items": ["Bed Free ON", "Bed Free OFF", "중간 위치 교시", "베드 전환", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "펠티어 교시", "Teach Bed (Joints)", "중간 위치 자동", "베드 코너 순회", "Bed Z 검증", "베드 평면 교정", "Bed Z 긋기", "경로 녹화"]},
     {"section": "4. 실행", "items": ["스탠바이 이동", "원 그리기 (공중)", "원 그리기", "Run Stacking", "경로 재생 (공중)", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
     {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "압출 캘리브레이션", "Logging GUI", "CAN Logging Status"]},
