@@ -432,11 +432,13 @@ COMMANDS = [
                        "각도를 입력으로 받는 이상 네 점은 위치·크기만 정하므로 한 점이면 된다.\n"
                        "⚠️ 판을 회전시켰거나 크기가 달라졌으면 4점을 써야 한다\n"
                        "   (축·크기를 물려받기 때문).\n"
-                       "각도는 터미널에서 물어본다 (엔터=기존 값 유지). 좌앞 모서리를 짚는다.",
+                       "각도는 터미널에서 물어본다 (엔터=기존 값 유지).\n"
+                       "**판 한가운데**를 짚는다 — 기울인 판에서 모서리보다 닿기 쉽고,\n"
+                       "짚기 오차가 판 전체에 대칭으로 퍼진다.",
         "title": "경사 판 1점 교시 (각도 입력)",
         "command": (
             f'cd "{HOME}/cubemars_ros2_control" && '
-            f'python3 scripts/teach_bed_one_point.py --corner front_left'
+            f'python3 scripts/teach_bed_one_point.py --corner center'
         ),
     },
     {
