@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from my_robot_operator_tools.launcher_gui import (  # noqa: E402
     COMMANDS, NODE_CHECKS, PROCESS_CHECKS, PROCESS_WRAPPER_HINTS,
     TERMINAL_COMMANDS, WORKFLOW,
+    active_bed_config_path, active_bed_name,
     find_ghost_labels, process_snapshot, snapshot_has,
 )
 
@@ -156,6 +157,35 @@ def test_plane_calibration_button():
           "--fit-plane" not in verify["command"])
 
 
+def test_active_bed_wiring():
+    """런처가 **활성 베드**를 따라야 한다. 경로를 박아두면 펠티어로 전환해도
+    Z 보정·압출 설정을 경사 베드에 저장한다."""
+    print("[베드] 런처가 활성 베드를 따라간다")
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "launcher_gui.py"), encoding="utf-8").read()
+    check("설정 경로를 박아두지 않았다",
+          'config", "bed_config.yaml")' not in src.replace(
+              'BED_CONFIG_FALLBACK = os.path.join(HOME, "cubemars_ros2_control", '
+              '"config", "bed_config.yaml")', ""))
+    path = active_bed_config_path()
+    check("경로를 실제로 찾는다", path and os.path.exists(path), os.path.basename(path))
+    name, label = active_bed_name()
+    check("활성 베드 이름을 안다", bool(label), f"{name} = {label}")
+    check("창들이 _bed_config_path 로 활성 베드를 쓴다",
+          "return active_bed_config_path()" in src)
+    check("화면에 어느 베드인지 표시한다", "self.bed_var" in src)
+
+    print("[베드] 버튼")
+    labels = {c["label"] for c in COMMANDS}
+    check("[베드 전환] 있다", "베드 전환" in labels)
+    check("[펠티어 교시] 있다", "펠티어 교시" in labels)
+    sw = next(c for c in COMMANDS if c["label"] == "베드 전환")
+    check("switch_bed.py --toggle 을 부른다",
+          "switch_bed.py --toggle" in sw["command"])
+    pe = next(c for c in COMMANDS if c["label"] == "펠티어 교시")
+    check("--bed peltier 로 교시한다", "--bed peltier" in pe["command"])
+
+
 def main():
     for fn in (test_real_process_counts,
                test_terminal_wrapper_is_not_the_program,
@@ -164,7 +194,8 @@ def main():
                test_every_node_check_has_a_process_pattern,
                test_snapshot_excludes_self,
                test_button_wiring,
-               test_plane_calibration_button):
+               test_plane_calibration_button,
+               test_active_bed_wiring):
         fn()
         print()
     print(f"{OK}개 통과, {FAIL}개 실패")

@@ -34,7 +34,45 @@ HOME_ZERO_LOCK = "/tmp/robot_home_zero_active"
 EXTRUDER_COMMAND_TOPIC = "/extruder/command"
 EXTRUDER_STATUS_TOPIC = "/extruder/status"
 # (펌웨어 v2부터 압출기는 1채널 — 모터 이름 인자가 없어졌다)
-BED_CONFIG_PATH = os.path.join(HOME, "cubemars_ros2_control", "config", "bed_config.yaml")
+# ⚠️ 베드가 둘이다 (경사/펠티어, 2026-09-06). 경로를 박아두면 펠티어로 전환해도
+#    런처만 경사 설정을 읽고 쓴다 — Z 보정을 엉뚱한 베드에 저장하게 된다.
+#    cubemars 의 bed_config_io.resolve_config() 가 활성 베드를 알고 있으므로 그걸 쓴다.
+CUBEMARS_SCRIPTS = os.path.join(HOME, "cubemars_ros2_control", "scripts")
+BED_CONFIG_FALLBACK = os.path.join(HOME, "cubemars_ros2_control", "config", "bed_config.yaml")
+
+
+def bed_config_io_module():
+    """cubemars 의 bed_config_io. 없으면 None (구버전 체크아웃 등)."""
+    if CUBEMARS_SCRIPTS not in sys.path:
+        sys.path.insert(0, CUBEMARS_SCRIPTS)
+    try:
+        import bed_config_io
+        return bed_config_io
+    except Exception:                                             # noqa: BLE001
+        return None
+
+
+def active_bed_config_path():
+    """지금 활성인 베드의 설정 경로. 알 수 없으면 경사 베드."""
+    mod = bed_config_io_module()
+    if mod is None or not hasattr(mod, "resolve_config"):
+        return BED_CONFIG_FALLBACK
+    try:
+        return mod.resolve_config()[0]
+    except Exception:                                             # noqa: BLE001
+        return BED_CONFIG_FALLBACK
+
+
+def active_bed_name():
+    """활성 베드 이름과 라벨. 알 수 없으면 (None, "")."""
+    mod = bed_config_io_module()
+    if mod is None or not hasattr(mod, "active_bed"):
+        return None, ""
+    try:
+        name = mod.active_bed()
+        return name, mod.bed_label(name)
+    except Exception:                                             # noqa: BLE001
+        return None, ""
 REPORT_ARCHIVER = os.path.join(HOME, "experiment_records", "archive_run_outputs.sh")
 
 # ── Dark industrial theme ──
@@ -1076,14 +1114,14 @@ class DrawCircleWindow:
     # ⚠️ 읽기·쓰기 모두 cubemars의 bed_config_io를 쓴다. 여기서 yaml을 직접 다루면
     #    bed_config.yaml의 주석(안전 설명)이 통째로 날아간다.
     def _bed_config_path(self):
-        return os.path.join(HOME, "cubemars_ros2_control", "config", "bed_config.yaml")
+        # 활성 베드를 따라간다 — 경사/펠티어를 전환하면 여기도 같이 바뀐다.
+        return active_bed_config_path()
 
     def _bed_io(self):
-        path = os.path.join(HOME, "cubemars_ros2_control", "scripts")
-        if path not in sys.path:
-            sys.path.insert(0, path)
-        import bed_config_io
-        return bed_config_io
+        mod = bed_config_io_module()
+        if mod is None:
+            raise RuntimeError("cubemars bed_config_io 를 못 불러왔습니다")
+        return mod
 
     def _load_extruder(self):
         """bed_config의 extruder 값을 창 기본값으로 가져온다 (여기서 저장은 안 한다)."""
@@ -1676,13 +1714,16 @@ class ExtruderCalibWindow:
         rate = int(round(self._inverse_rate))
         try:
             cal = _load_calib_module()
-            config = os.path.join(HOME, "cubemars_ros2_control", "config", "bed_config.yaml")
+            # 활성 베드에 쓴다 — 압출 속도는 베드(재료·높이)마다 다를 수 있다.
+            config = active_bed_config_path()
             cal.write_bed_rate(config, rate)
         except Exception as exc:                      # noqa: BLE001
             messagebox.showerror("기록 실패", f"{exc}")
             return
-        self._append_log(f"── bed_config.yaml extruder.rate = {rate} 기록")
-        messagebox.showinfo("기록 완료", f"bed_config.yaml 의 extruder.rate 를 {rate} 로 바꿨습니다.")
+        self._append_log(f"── {os.path.basename(config)} extruder.rate = {rate} 기록")
+        messagebox.showinfo("기록 완료",
+                            f"{os.path.basename(config)} 의 extruder.rate 를 "
+                            f"{rate} 로 바꿨습니다.")
 
     def _close(self):
         try:
@@ -2213,7 +2254,7 @@ class JointJogWindow:
         if self.bed_axes is not None:
             return self.bed_axes
         try:
-            with open(BED_CONFIG_PATH, "r") as f:
+            with open(active_bed_config_path(), "r") as f:
                 cfg = yaml.safe_load(f) or {}
         except OSError as e:
             raise RuntimeError(f"bed_config.yaml 읽기 실패: {e}")
@@ -2448,6 +2489,12 @@ class LauncherGui:
         wf_hdr.pack(fill="x", pady=(14, 0))
         tk.Label(wf_hdr, text="작업 흐름", fg=MINT, bg=BG_DARK,
                  font=("Sans", 10, "bold")).pack(side="left")
+        # ⚠️ 어느 베드가 활성인지 항상 보여준다. 안 보이면 펠티어 좌표로 경사 베드에
+        #    그리는 사고가 난다 (노즐이 판을 친다).
+        self.bed_var = tk.StringVar(value="베드: --")
+        self.bed_label_w = tk.Label(wf_hdr, textvariable=self.bed_var,
+                                    fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 9, "bold"))
+        self.bed_label_w.pack(side="left", padx=(12, 0))
         tk.Frame(wf_hdr, bg=BORDER, height=1).pack(side="left", fill="x", expand=True, padx=(10, 0), pady=1)
 
         scroll_border = tk.Frame(left_col, bg=BORDER)
@@ -2829,14 +2876,14 @@ class LauncherGui:
 
     def _load_bed_frame(self):
         try:
-            mtime = os.path.getmtime(BED_CONFIG_PATH)
+            mtime = os.path.getmtime(active_bed_config_path())
         except OSError:
             return None
         if self._bed_frame_cache is not None and self._bed_frame_mtime == mtime:
             return self._bed_frame_cache
 
         try:
-            with open(BED_CONFIG_PATH, "r") as f:
+            with open(active_bed_config_path(), "r") as f:
                 cfg = yaml.safe_load(f) or {}
         except OSError:
             return None
@@ -3285,6 +3332,14 @@ class LauncherGui:
         self.stop_buttons["Extruder Launch"].configure(
             state="normal" if snapshot_has(procs, PROCESS_CHECKS["Extruder Launch"])
             else "disabled")
+
+        _bed_name, _bed_lbl = active_bed_name()
+        if _bed_lbl:
+            self.bed_var.set(f"베드: {_bed_lbl}")
+            # 기본(경사)이 아니면 눈에 띄게 — 전환한 걸 잊고 그리는 것을 막는다.
+            self.bed_label_w.configure(fg=TEXT_DIM if _bed_name == "tilted" else MINT)
+        else:
+            self.bed_var.set("베드: --")
 
         self.robot_ready_var.set("ON" if robot_ok else "OFF")
         self.moveit_ready_var.set("ON" if moveit_ok else "OFF")
