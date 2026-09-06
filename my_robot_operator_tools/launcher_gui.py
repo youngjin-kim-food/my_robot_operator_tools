@@ -425,6 +425,21 @@ COMMANDS = [
         ),
     },
     {
+        "label": "경사 1점 교시",
+        "description": "기울인 판을 **한 점만 짚어서** 교시한다.\n"
+                       "각도는 어댑터 설계값을 입력하고, 축·크기는 기존 교시를 물려받는다.\n"
+                       "4점은 뒤쪽 귀퉁이가 벌어져 '사각형이 아님'으로 거부되기 쉽다 —\n"
+                       "각도를 입력으로 받는 이상 네 점은 위치·크기만 정하므로 한 점이면 된다.\n"
+                       "⚠️ 판을 회전시켰거나 크기가 달라졌으면 4점을 써야 한다\n"
+                       "   (축·크기를 물려받기 때문).\n"
+                       "각도는 터미널에서 물어본다 (엔터=기존 값 유지). 좌앞 모서리를 짚는다.",
+        "title": "경사 판 1점 교시 (각도 입력)",
+        "command": (
+            f'cd "{HOME}/cubemars_ros2_control" && '
+            f'python3 scripts/teach_bed_one_point.py --corner front_left'
+        ),
+    },
+    {
         "label": "Teach Bed 2-Point",
         "description": "우앞·우뒤 2점만 실측하고 가로폭은 입력값으로 합성.\n"
                        "플레이트가 높아 4점을 못 짚을 때. 폭·오프셋은 창에서 입력.\n"
@@ -631,7 +646,7 @@ PROCESS_WRAPPER_HINTS = (
 )
 
 TERMINAL_COMMANDS = {"Robot Launch", "MoveIt Launch", "Logging GUI", "Extruder GUI",
-                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "베드 전환", "펠티어 교시", "펠티어 중간 위치", "펠티어 원 그리기", "펠티어 원 그리기 (공중)", "중간 위치 자동", "Bed Z 검증", "베드 평면 교정", "베드 코너 순회", "중간 위치 교시", "스탠바이 이동",
+                     "Extruder 키보드", "Extruder Launch", "Teach Bed 1-Point", "경사 1점 교시", "베드 전환", "펠티어 교시", "펠티어 중간 위치", "펠티어 원 그리기", "펠티어 원 그리기 (공중)", "중간 위치 자동", "Bed Z 검증", "베드 평면 교정", "베드 코너 순회", "중간 위치 교시", "스탠바이 이동",
                      "Bed Z 긋기", "경로 녹화", "경로 재생", "경로 재생 (공중)", "원 그리기", "원 그리기 (공중)"}
 
 STOP_PATTERNS = {
@@ -796,7 +811,7 @@ WORKFLOW = [
     {"section": "2. Planning", "items": ["MoveIt Launch"]},
     # 베드가 둘이라(경사/펠티어) 절을 나눈다. 3절은 **활성 베드**를 교시하고,
     # 3b절은 펠티어 전용이다 — 섞여 있으면 어느 베드를 만지는지 헷갈린다.
-    {"section": "3. Teaching (활성 베드)", "items": ["Bed Free ON", "Bed Free OFF", "중간 위치 교시", "Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "중간 위치 자동", "베드 코너 순회", "Bed Z 검증", "베드 평면 교정", "Bed Z 긋기", "경로 녹화"]},
+    {"section": "3. Teaching (활성 베드)", "items": ["Bed Free ON", "Bed Free OFF", "중간 위치 교시", "Teach Bed 1-Point", "경사 1점 교시", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)", "중간 위치 자동", "베드 코너 순회", "Bed Z 검증", "베드 평면 교정", "Bed Z 긋기", "경로 녹화"]},
     {"section": "3b. 펠티어 판", "items": ["베드 전환", "펠티어 교시", "펠티어 중간 위치", "펠티어 원 그리기 (공중)", "펠티어 원 그리기"]},
     {"section": "4. 실행", "items": ["스탠바이 이동", "원 그리기 (공중)", "원 그리기", "Run Stacking", "경로 재생 (공중)", "경로 재생", "STL 궤적(테스트)", "STL 궤적(전체)"]},
     {"section": "5. Jog", "items": ["Joint Jog", "Confirm J2+J4 Stopper", "J2+J4 Free", "Set J2+J4 Origin"]},
