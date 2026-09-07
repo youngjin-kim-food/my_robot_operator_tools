@@ -13,6 +13,7 @@
 """
 
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -206,7 +207,13 @@ def test_peltier_section():
         cmd = next(c for c in COMMANDS if c["label"] == lbl)["command"]
         check(f"'{lbl}' 에 --bed peltier", "--bed peltier" in cmd)
     air = next(c for c in COMMANDS if c["label"] == "펠티어 원 그리기 (공중)")["command"]
-    check("공중 버튼은 hover 10", "--hover 10" in air)
+    # 값을 박아두면 높이를 조정할 때마다 시험이 깨진다. **판에 안 붙을 만큼
+    # 띄우는지**만 본다 (교시 높이가 조금 틀려도 노즐이 판을 안 치는 여유).
+    m = re.search(r"--hover\s+(\d+(?:\.\d+)?)", air)
+    check("공중 버튼에 --hover 가 있다", m is not None)
+    if m:
+        check("판에 안 붙을 만큼 띄운다 (>=10mm)", float(m.group(1)) >= 10.0,
+              f"{m.group(1)}mm")
     ground = next(c for c in COMMANDS if c["label"] == "펠티어 원 그리기")["command"]
     check("판 버튼은 hover 지정 없음(기본 0)", "--hover" not in ground)
 
