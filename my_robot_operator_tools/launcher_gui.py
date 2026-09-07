@@ -299,7 +299,8 @@ COMMANDS = [
     },
     {
         "label": "펠티어 원 그리기 (공중)",
-        "description": "펠티어 판 위 10mm 공중에서 원 궤적만 확인 (재료 안 나옴).\n"
+        "description": "펠티어 판 위 공중에서 원 궤적만 확인 (재료 안 나옴).\n"
+                       "**높이를 터미널에서 물어본다** (엔터 = 15mm).\n"
                        "활성 베드와 무관하게 **펠티어 설정**으로 그린다.\n"
                        "처음엔 항상 이걸 먼저 — 판에 붙이기 전에 경로를 눈으로 본다.",
         "title": "펠티어 원 그리기 (공중 10mm)",
@@ -307,7 +308,7 @@ COMMANDS = [
             "peltier_circle_air",
             "peltier_circle_air",
             f'cd "{HOME}/cubemars_ros2_control" && '
-            f'python3 scripts/draw_circle.py --bed peltier --hover 10',
+            f'python3 scripts/draw_circle.py --bed peltier --hover 15 --ask-hover',
             [f"{HOME}/cubemars_ros2_control/scripts/draw_circle.py"],
         ),
     },
