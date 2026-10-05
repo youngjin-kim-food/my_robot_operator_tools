@@ -78,8 +78,9 @@ SECTIONS_BEFORE = [
         ("powder_g", "분말", 6, "g"), ("water_g", "물", 6, "g"),
         ("mix_method", "혼합 방법·시간", 16, ""), ("room_c", "실온", 5, "°C"),
         ("paste_c", "페이스트 온도", 5, "°C"),
-        ("density_1", "10 mL 시린지 무게 ①", 6, "g"), ("density_2", "②", 6, "g"),
-        ("density_3", "③", 6, "g"),
+        # 보고서가 밀도 = 무게 / 10 mL 로 쓴다 -> 빈 시린지 무게를 뺀 **페이스트만의** 무게.
+        ("density_1", "10 mL 페이스트 무게(빈 시린지 뺀 값) ①", 6, "g"),
+        ("density_2", "②", 6, "g"), ("density_3", "③", 6, "g"),
     ]),
     ("C. 기동 (전원 켤 때마다 · 꺼졌다 켜지면 교시 전부 다시)", [
         ("boot.zero", "영점 자세 맞추기 (표시 기준)"),
@@ -107,7 +108,8 @@ SECTIONS_AFTER = [
         ("end.repeat0", "0° 재측정까지 했다 (처음 0° 와 비교 = 드리프트)"),
         ("end.moisture", "수분 시료 건조 시작 (105 °C, 항량까지)"),
         ("end.photos", "사진 전부 photos/ 폴더로 (이름은 각 줄에 적힌 대로)"),
-        ("end.claude", "Claude에게: \"스윕 끝났어, 정리해줘\" (분석·표·FINDINGS·원고)"),
+        ("end.report", "아래 [보고서 만들기] → report/ 폴더의 report.md 확인 (논문 표·그림·통계)"),
+        ("end.claude", "Claude에게: \"스윕 끝났어, 정리해줘\" (FINDINGS·원고 빈칸 채우기)"),
     ], []),
 ]
 PHOTO_RULES = (
@@ -440,6 +442,8 @@ def make_app():
             self.status.pack(side="left")
             tk.Button(bottom, text="전체 체크리스트", command=lambda: open_path(CHECKLIST_MD)
                       ).pack(side="right")
+            tk.Button(bottom, text="보고서 만들기", command=self._make_report
+                      ).pack(side="right", padx=4)
             tk.Button(bottom, text="기록표(CSV)", command=self._open_log).pack(side="right", padx=4)
             tk.Button(bottom, text="사진 폴더", command=self._open_photos).pack(side="right")
             self._fill_body()
@@ -672,6 +676,17 @@ def make_app():
                     evars[k].set(f"{float(r[k]):.3f}")
             self.status.config(text=f"교정값 읽음 ({r.get('fit_at') or '시각 없음'}) ← "
                                     f"{os.path.basename(r['config'])}", fg="#1e8449")
+
+        def _make_report(self):
+            """sweep_paper_report.py 를 새 터미널에서 돌린다 (로봇 무관, 파일만 읽음)."""
+            if not self._need_session():
+                return
+            self._save_now()
+            sd = self.st["session_dir"]
+            cmd = (f'cd "{CUBEMARS}" && python3 scripts/sweep_paper_report.py {shlex.quote(sd)} '
+                   f'&& xdg-open {shlex.quote(os.path.join(sd, "report"))}')
+            if not open_in_terminal("스윕 보고서", cmd):
+                messagebox.showerror("터미널 없음", cmd)
 
         def _open_log(self):
             if self._need_session():
