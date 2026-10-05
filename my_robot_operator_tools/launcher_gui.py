@@ -1056,6 +1056,80 @@ TEACH_2P_SCRIPT = os.path.join(HOME, "cubemars_ros2_control", "scripts",
 TEACH_2P_POINTS = [("front_right", "우앞"), ("back_right", "우뒤")]
 
 
+# ─── 원 그리기: 창과 분리한 순수 함수 (시험: test_circle_args.py) ───
+# ⚠️ 재료 태그는 셸 명령으로 넘어간다. 공백·따옴표·세미콜론이 들어가면 명령이 깨지거나
+#    다른 명령이 끼어든다. 영문·숫자·_ . - 만 허용한다 (예 potato_2to8, seaweed_p15_s2).
+MATERIAL_TAG_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+MATERIAL_TAG_MAX = 40
+LAST_MATERIAL_FILE = os.path.expanduser("~/.config/my_robot_operator_tools/circle_material")
+
+
+def validate_material_tag(text):
+    """재료 칸 -> (괜찮나, 정리된 값). 비어 있으면 (True, "") = 미기록."""
+    t = (text or "").strip()
+    if not t:
+        return True, ""
+    if len(t) > MATERIAL_TAG_MAX or any(c not in MATERIAL_TAG_CHARS for c in t):
+        return False, t
+    return True, t
+
+
+def load_last_material():
+    try:
+        with open(LAST_MATERIAL_FILE, encoding="utf-8") as f:
+            ok, t = validate_material_tag(f.read())
+            return t if ok else ""
+    except OSError:
+        return ""
+
+
+def save_last_material(tag):
+    try:
+        os.makedirs(os.path.dirname(LAST_MATERIAL_FILE), exist_ok=True)
+        with open(LAST_MATERIAL_FILE, "w", encoding="utf-8") as f:
+            f.write(tag)
+    except OSError:
+        pass
+
+
+def build_circle_args(o, dry):
+    """원 그리기 창 값(dict) -> draw_circle.py 명령 조각 목록.
+
+    o: shape, fill, line_width, turns, radius, layers, layer_height, hover, speed,
+       auto_extrude, rate, lead_in, material
+    """
+    sh, fill = o["shape"], o["fill"]
+    n = max(1, int(o["layers"]))
+    parts = ['python3 scripts/draw_circle.py', f'--shape {sh}',
+             f'--hover {float(o["hover"]):g}', f'--speed {float(o["speed"]):g}']
+    if float(o["radius"]) > 0:
+        parts.append(f'--radius {float(o["radius"]):g}')
+    if fill != "none":
+        parts += [f'--fill {fill}', f'--line-width {float(o["line_width"]):g}']
+        if n > 1:
+            parts += [f'--layers {n}', f'--layer-height {float(o["layer_height"]):g}']
+    elif sh == "spiral":
+        parts.append(f'--spiral-turns {int(o["turns"])}')
+    elif n > 1:
+        parts += [f'--layers {n}', f'--layer-height {float(o["layer_height"]):g}']
+    # ⚠️ 검사(dry-run)에서는 압출을 절대 켜지 않는다 — 로봇이 안 움직이는데
+    #    재료만 나오면 노즐 밑에 그대로 쌓인다.
+    if o["auto_extrude"] and not dry:
+        parts += ['--extrude', f'--rate {int(o["rate"])}',
+                  f'--lead-in {float(o["lead_in"]):g}']
+    else:
+        parts.append('--no-extrude')
+    ok, tag = validate_material_tag(o.get("material", ""))
+    if not ok:
+        raise ValueError(f"재료 태그에 쓸 수 없는 문자가 있습니다: {tag!r}")
+    if tag:
+        # info.txt 의 "재료" 줄 -> angle_sweep_report 가 재료별로 묶는다.
+        parts.append(f'--material {shlex.quote(tag)}')
+    if dry:
+        parts.append('--dry-run')
+    return parts
+
+
 class DrawCircleWindow:
     """원 그리기 설정 창.
 
@@ -1070,7 +1144,7 @@ class DrawCircleWindow:
         self.launcher = launcher
         self.win = tk.Toplevel(parent_tk)
         self.win.title("원 그리기")
-        self.win.geometry("560x430")
+        self.win.geometry("560x470")
         self.win.configure(bg=BG_DARK)
 
         self.shape_var = tk.StringVar(value="circle")
@@ -1088,6 +1162,8 @@ class DrawCircleWindow:
         self.autoex_var = tk.BooleanVar(value=False)
         self.exrate_var = tk.IntVar(value=2800)
         self.leadin_var = tk.DoubleVar(value=0.0)
+        # 재료 태그 (2026-10-05). 마지막에 쓴 값을 기억한다 — 실험 중엔 거의 안 바뀐다.
+        self.material_var = tk.StringVar(value=load_last_material())
         self._load_zcorr()
         self._load_extruder()
         self._build_ui()
@@ -1148,6 +1224,15 @@ class DrawCircleWindow:
         self._row(f, "시작 높이", self.hover_var, -2.0, 50.0, 1.0, "mm",
                   "판 평면 기준. 10 = 공중 확인")
         self._row(f, "속도", self.speed_var, 0.5, 30.0, 0.5, "mm/s")
+        mr = tk.Frame(f, bg=BG_DARK)
+        mr.pack(fill="x", pady=3)
+        tk.Label(mr, text="재료", width=10, anchor="w",
+                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        me = ttk.Entry(mr, textvariable=self.material_var, width=18)
+        me.pack(side="left", padx=4)
+        me.bind("<KeyRelease>", lambda e: self._refresh())
+        tk.Label(mr, text="예 potato_2to8 — info.txt·각도 집계에 들어감 (영문·숫자·_.-)",
+                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 8)).pack(side="left", padx=(10, 0))
 
         # ── 자동 압출 ──
         tk.Frame(f, bg=BORDER, height=1).pack(fill="x", pady=(10, 6))
@@ -1252,6 +1337,15 @@ class DrawCircleWindow:
             "원 그리기 / Run Stacking / STL 궤적이 다음 실행부터 같이 따라옵니다.")
 
     def _refresh(self):
+        self._refresh_body()
+        ok, tag = validate_material_tag(self.material_var.get())
+        cur = self.summary_var.get()
+        if cur:
+            mat = ("⚠️ 재료 태그에 쓸 수 없는 문자" if not ok else
+                   f"재료: {tag}" if tag else "재료: (미기록)")
+            self.summary_var.set(cur + "\n  " + mat)
+
+    def _refresh_body(self):
         try:
             n = max(1, int(self.layers_var.get()))
             lh = float(self.lh_var.get())
@@ -1306,34 +1400,39 @@ class DrawCircleWindow:
                 "모양=나선 은 그 자체가 면을 채웁니다.\n"
                 "채우기를 쓰려면 모양을 원(circle)으로 두고 채우기=나선 을 고르세요.")
             return
-        parts = ['python3 scripts/draw_circle.py', f'--shape {sh}',
-                 f'--hover {hv:g}', f'--speed {sp:g}']
-        if r > 0:
-            parts.append(f'--radius {r:g}')
-        if fill != "none":
-            try:
-                lw = float(self.linew_var.get())
-            except (tk.TclError, ValueError):
-                messagebox.showerror("값 오류", "선폭을 확인하세요."); return
-            parts += [f'--fill {fill}', f'--line-width {lw:g}']
-            if n > 1:
-                parts += [f'--layers {n}', f'--layer-height {lh:g}']
-        elif sh == "spiral":
-            parts.append(f'--spiral-turns {int(self.turns_var.get())}')
-        elif n > 1:
-            parts += [f'--layers {n}', f'--layer-height {lh:g}']
-        # ⚠️ 검사(dry-run)에서는 압출을 절대 켜지 않는다 — 로봇이 안 움직이는데
-        #    재료만 나오면 노즐 밑에 그대로 쌓인다.
-        if self.autoex_var.get() and not dry:
-            try:
-                parts += [f'--extrude', f'--rate {int(self.exrate_var.get())}',
-                          f'--lead-in {float(self.leadin_var.get()):g}']
-            except (tk.TclError, ValueError):
-                messagebox.showerror("값 오류", "압출 속도/lead-in을 확인하세요."); return
-        else:
-            parts.append('--no-extrude')
-        if dry:
-            parts.append('--dry-run')
+        try:
+            lw = float(self.linew_var.get())
+            rate = int(self.exrate_var.get())
+            lead = float(self.leadin_var.get())
+        except (tk.TclError, ValueError):
+            messagebox.showerror("값 오류", "선폭 / 압출 속도 / lead-in 을 확인하세요."); return
+        ok, tag = validate_material_tag(self.material_var.get())
+        if not ok:
+            messagebox.showerror(
+                "재료 태그 오류",
+                f"'{tag}' 에 쓸 수 없는 문자가 있습니다.\n"
+                "영문·숫자·_ . - 만 됩니다 (예 potato_2to8).")
+            return
+        # ⚠️ 실제로 짜는데 재료가 비어 있으면 한 번 묻는다. 2026-08-10 인쇄는 조성을
+        #    안 적어서 "2층 성공 / 3층 실패" 데이터를 논문에 못 쓰게 됐다.
+        if self.autoex_var.get() and not dry and not tag:
+            if not messagebox.askyesno(
+                    "재료 미기록",
+                    "자동 압출을 켰는데 재료가 비어 있습니다.\n"
+                    "이대로 찍으면 이 런은 나중에 재료별로 묶이지 않습니다.\n\n"
+                    "그래도 진행할까요?"):
+                return
+        try:
+            parts = build_circle_args({
+                "shape": sh, "fill": fill, "line_width": lw,
+                "turns": int(self.turns_var.get()), "radius": r, "layers": n,
+                "layer_height": lh, "hover": hv, "speed": sp,
+                "auto_extrude": bool(self.autoex_var.get()), "rate": rate,
+                "lead_in": lead, "material": tag}, dry)
+        except (tk.TclError, ValueError) as exc:
+            messagebox.showerror("값 오류", str(exc)); return
+        if tag:
+            save_last_material(tag)
         inner = f'cd "{HOME}/cubemars_ros2_control" && ' + " ".join(parts)
         # ⚠️ 해수부 과제 원천자료 — run 로그와 보고서 산출물을 자동 보관한다.
         #    Run Stacking / STL 궤적과 같은 방식 (_report_run_command).
