@@ -108,6 +108,10 @@ def test_runs():
         check("시작 이후 런이 없으면 None",
               S.find_run_after((t0 + timedelta(hours=1)).isoformat(), runs_dir=runs) is None)
         check("경과 시간 (분)", S.elapsed_min("2026-10-06T09:12:00", "2026-10-06T09:58:30") == 46.5)
+        st = S.new_state("/tmp/x")
+        st["blocks"]["d1_20"]["prints"][0]["run"] = s_ok
+        check("중복 런 찾기: 다른 장", S.run_used_elsewhere(st, s_ok, "d1_20", 2) == "d1_20 1장")
+        check("중복 런 찾기: 자기 자신은 아님", S.run_used_elsewhere(st, s_ok, "d1_20", 1) is None)
         check("배합 시각 없으면 None", S.elapsed_min(None, t0.isoformat()) is None)
     finally:
         shutil.rmtree(runs, ignore_errors=True)

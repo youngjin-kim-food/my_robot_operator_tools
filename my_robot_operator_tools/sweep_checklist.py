@@ -257,6 +257,19 @@ def find_run_after(start_iso, runs_dir=RUNS_DIR, slack_s=120):
     return info
 
 
+def run_used_elsewhere(st, run, block, rep):
+    """이 런이 다른 장에 이미 연결돼 있으면 '블록 N장' 을 돌려준다 (중복 연결 방지).
+
+    ⚠️ (2026-10-06) [시작] 안 누른 장에서 [끝] 을 누르면 가장 최근 런이 붙어서,
+       같은 인쇄가 두 장으로 세어졌다 (웹 시험이 잡음).
+    """
+    for k, b in st.get("blocks", {}).items():
+        for i, p in enumerate(b.get("prints", []), start=1):
+            if p.get("run") == run and not (k == block and i == int(rep)):
+                return f"{k} {i}장"
+    return None
+
+
 def photo_base(key, rep):
     return f"{key}_{rep}_top"
 
@@ -345,6 +358,17 @@ def make_app():
                 self.st = load_state(d)
             self._build()
             self._tick()
+            # 웹 체크리스트와 동시에 쓰면 이 창이 메모리 상태를 통째로 저장해 웹 변경을 덮는다.
+            import socket
+            try:
+                with socket.create_connection(("127.0.0.1", 8765), timeout=0.3):
+                    self.after(300, lambda: messagebox.showwarning(
+                        "웹 체크리스트 켜져 있음",
+                        "웹 체크리스트(브라우저)가 켜져 있습니다.\n"
+                        "둘을 같이 쓰면 기록이 덮어써질 수 있으니 한쪽만 쓰세요.\n"
+                        "(바탕화면 아이콘은 이제 웹을 엽니다)"))
+            except OSError:
+                pass
 
         # ── 공통 ──
         def _schedule_save(self):
@@ -573,11 +597,21 @@ def make_app():
             def press_end():
                 if not self._need_session():
                     return
+                if not p.get("start"):
+                    messagebox.showinfo("시작 먼저", "이 장은 [시작] 을 안 눌렀습니다.\n"
+                                                    "[시작] 을 누르고 인쇄한 뒤 [끝] 을 누르세요.")
+                    return
                 info = find_run_after(p.get("start"))
                 if info is None:
                     messagebox.showwarning("런 못 찾음",
                                            "시작 이후의 원 그리기 런이 run_logs 에 없습니다.\n"
                                            "인쇄가 끝났는지, [원 그리기]로 찍었는지 확인하세요.")
+                    return
+                other = run_used_elsewhere(self.st, info["run"], key, rep)
+                if other:
+                    messagebox.showwarning("이미 연결된 런",
+                                           f"런 {info['run']} 은 이미 {other} 에 연결돼 있습니다.\n"
+                                           "이 장의 인쇄가 끝났는지 확인하세요.")
                     return
                 p.update({k: info[k] for k in ("run", "executed", "track_mm", "material")})
                 show()
