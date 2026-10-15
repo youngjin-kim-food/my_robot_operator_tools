@@ -876,6 +876,16 @@ def _unit_vec(values, fallback):
     return [v / norm for v in vec]
 
 
+# ⚠️ Tk 8.6.12 + libXft 2.3.4 (Ubuntu 22.04) 는 BMP 밖 글자(🔴 같은 이모지)를 그리다
+# 컬러 이모지 폰트(NotoColorEmoji, CBDT)에서 힙을 깨고 Tcl_Panic -> SIGABRT 로 죽는다.
+# 2026-10-15 확인: CAN 두절 배너(🔴/🟠)가 처음 그려지는 순간 런처가 4번 죽었다
+# (08-07, 08-25, 09-08, 09-09; journal 'Tcl_Release couldn't find reference' + apport signal 6).
+# 경보가 떠야 할 때 전체 정지 버튼째 사라지므로, Tk 로 가는 글자는 BMP 안으로 거른다.
+# 소스 문자열 검사는 test_tk_text_safety.py.
+def tk_safe_text(text):
+    return "".join(c for c in str(text) if ord(c) <= 0xFFFF and c != "\ufe0f")
+
+
 def _dot3(a, b):
     return float(a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
 
@@ -3609,7 +3619,7 @@ class LauncherGui:
         self.last_health_time = time.time()
 
     def _show_health_banner(self, text, color):
-        self.health_banner_var.set(text)
+        self.health_banner_var.set(tk_safe_text(text))
         self.health_banner.configure(bg=color)
         self.health_banner_label.configure(bg=color)
         if not self._health_banner_visible:
@@ -3635,20 +3645,21 @@ class LauncherGui:
             self._hide_health_banner()
         elif age is not None and age > 5.0:
             self._show_health_banner(
-                f"🔴 /robot_health 수신 두절 ({age:.0f}초) — ros2_control 정지/행 의심. "
+                f"● /robot_health 수신 두절 ({age:.0f}초) — ros2_control 정지/행 의심. "
                 "Robot Launch 터미널을 확인하세요.", RED)
         else:
             lost = [f"J{i+1}" for i, v in enumerate(h.get("lost", [])) if v]
             frozen = [f"J{i+1}" for i, v in enumerate(h.get("frozen", [])) if v]
             if lost:
                 self._show_health_banner(
-                    f"🔴 CAN 피드백 두절: {','.join(lost)} — 모터가 홀드를 잃고 "
+                    f"● CAN 피드백 두절: {','.join(lost)} — 모터가 홀드를 잃고 "
                     "낙하할 수 있음! 암 지지 후 USB허브/배선 확인 "
                     f"(버스에러 {h.get('bus_errors', '?')})", RED)
             elif frozen:
                 self._show_health_banner(
-                    f"🟠 CAN 동결 래치: {','.join(frozen)} — 통신 복구됨, 현재 위치 홀드 중. "
-                    "Bed Free ON→OFF 토글로 정상 제어 복귀", AMBER)
+                    f"● CAN 동결 래치: {','.join(frozen)} — 통신 복구됨, 현재 위치 홀드 중. "
+                    "모터 전원이 꺼졌다 켜졌으면 영점이 없어졌으니 Robot Launch 재시작. "
+                    "Bed Free 토글로 풀면 이전 목표 자세로 움직일 수 있음 (주변 비우기)", AMBER)
             else:
                 self._hide_health_banner()
 
@@ -4053,12 +4064,28 @@ def print_dry_run():
         print()
 
 
+def _enable_fault_log():
+    """런처가 C 레벨에서 죽어도(Tcl_Panic 등) 파이썬 스택을 남긴다. 실패해도 무시."""
+    try:
+        import faulthandler
+        path = os.path.join(HOME, ".ros", "log", "launcher_gui_faults.log")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        f = open(path, "a", encoding="utf-8")
+        f.write(f"--- launcher_gui start {time.strftime('%Y-%m-%d %H:%M:%S')} pid={os.getpid()}\n")
+        f.flush()
+        faulthandler.enable(file=f, all_threads=True)
+        return f
+    except Exception:
+        return None
+
+
 def main():
     parser = argparse.ArgumentParser(description="로봇 오퍼레이터 런처 GUI.")
     parser.add_argument("--dry-run", action="store_true", help="생성된 터미널 스크립트를 출력하고 종료.")
     args = parser.parse_args()
     if args.dry_run:
         print_dry_run(); return
+    _fault_log = _enable_fault_log()  # noqa: F841 (파일 객체를 살려 둔다)
     rclpy.init()
     node = rclpy.create_node("launcher_gui")
     root = tk.Tk()

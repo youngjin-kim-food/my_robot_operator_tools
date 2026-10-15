@@ -3,6 +3,24 @@
 의미 있는 작업(기능, 실험, 문제 해결)마다 날짜와 함께 한 항목씩 기록한다.
 "다음 할 일" 섹션을 항상 최신으로 유지한다.
 
+## 2026-10-15 — 런처가 CAN 두절 배너를 그리는 순간 죽던 문제 (이모지)
+
+조사 결과 런처가 CAN 피드백 두절을 처음 보는 순간 4번 죽었다 (08-07, 08-25, 09-08 18:23:05,
+09-09; journal `DING: Tcl_Release couldn't find reference ...` + `[ros2run]: Aborted`, apport signal 6).
+경보 배너와 [■ 전체 정지]·Bed Free 버튼이 팔이 처질 수 있는 바로 그 순간 사라진다.
+
+- 원인: 배너 글자의 BMP 밖 이모지(🔴 🟠). 이 PC(Tk 8.6.12 + libXft 2.3.4)에서 그걸 덮는 폰트는
+  NotoColorEmoji(CBDT 컬러 비트맵)뿐이고, libXft 2.3.5 전에는 컬러 글리프를 제대로 못 다룬다.
+- **재현**: 격리 환경(ROS_DOMAIN_ID=87, LOCALHOST_ONLY, Xephyr :99)에서 실제 LauncherGui 에 가짜
+  /robot_health(전 관절 lost)를 넣었더니 옛 코드가 `Tcl_Release couldn't find reference for
+  0x5bc900000001` + SIGABRT 로 죽음 (7회 중 1회, 간헐적). 고친 코드는 7회 모두 생존.
+  화면 없이(withdraw) 돌리면 안 죽는다 = 실제로 그릴 때만 터진다.
+- 수정: 배너 기호를 `●`(U+25CF, DejaVu 에 있음)로. `tk_safe_text()` 로 배너 글자를 BMP 안으로 거름.
+  주황 배너 문구 수정: 모터 전원이 꺼졌다 켜졌으면 영점 소실 -> Robot Launch 재시작, Bed Free 토글은
+  이전 목표 자세로 움직일 수 있음 (조사에서 Bed Free OFF 직후 JTC 옛 홀드로 복귀하는 것 확인).
+- main() 에 faulthandler -> `~/.ros/log/launcher_gui_faults.log` (다음에 C 레벨에서 죽어도 스택 남김).
+- `test_tk_text_safety.py`(9): Tk 모듈 4개 문자열 리터럴에 U+FFFF 초과 글자 금지 + 거르기 함수.
+
 ## 2026-10-15 — Jog 창에 "툭툭 이동" 탭 (첫 탭)
 
 사용자: "교시 말고 그냥 툭툭 움직이고 싶은데 jog 는 사용법이 어려움". 기존 Joint 탭은 슬라이더
