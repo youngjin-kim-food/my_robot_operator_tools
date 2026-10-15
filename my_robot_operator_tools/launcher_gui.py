@@ -1,4 +1,6 @@
 import argparse
+import glob
+import importlib.util
 import json
 import os
 import signal
@@ -21,12 +23,12 @@ from action_msgs.msg import GoalStatus
 from action_msgs.srv import CancelGoal
 from builtin_interfaces.msg import Duration as RosDuration
 from control_msgs.action import FollowJointTrajectory
-from control_msgs.msg import JointTolerance
+from control_msgs.msg import JointTolerance, JointTrajectoryControllerState
 from geometry_msgs.msg import PoseStamped
 from moveit_msgs.msg import RobotState
 from moveit_msgs.srv import GetPositionFK, GetPositionIK
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float32MultiArray, Int32MultiArray, String
+from std_msgs.msg import Bool, Float32MultiArray, Int32MultiArray, String
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 
@@ -236,15 +238,17 @@ COMMANDS = [
     },
     {
         "label": "Bed Free ON",
-        "description": "4점 베드 손교시용. 6축 duty 0% free-drive ON.",
+        "description": "손교시용. 6축 duty 0% — 팔이 흐물해진다 (받치고 누를 것).\n"
+                       "런처가 직접 보낸다 (터미널 1회 발행은 로봇이 가끔 못 받았다).",
         "title": "Bed Free ON",
-        "command": 'ros2 topic pub --once /bed_teach/free_drive std_msgs/msg/Bool "{data: true}"',
+        "command": "__bedfree_on__",
     },
     {
         "label": "Bed Free OFF",
-        "description": "4점 베드 손교시 종료. 현재 자세로 명령 동기화.",
+        "description": "손교시 종료. 먼저 JTC 홀드 점을 지금 자세로 맞춘 뒤 끈다.\n"
+                       "(예전엔 끄는 순간 팔이 Bed Free 전 자세로 2~4초 되돌아갔다)",
         "title": "Bed Free OFF",
-        "command": 'ros2 topic pub --once /bed_teach/free_drive std_msgs/msg/Bool "{data: false}"',
+        "command": "__bedfree_off__",
     },
     {
         "label": "베드 전환",
@@ -874,6 +878,117 @@ def _unit_vec(values, fallback):
     if norm < 1e-9:
         return list(fallback)
     return [v / norm for v in vec]
+
+
+# ── Bed Free OFF 전 홀드 맞추기 / 장시간 가동 경고 ─────────────────────
+# 2026-10-15 조사 (experiment_records/20261015_can_uncommanded_motion/FINDINGS.md):
+#  - Bed Free OFF 때 하드웨어가 cmd_=pos_ 로 맞춰도 cmd_ 는 JTC 명령 인터페이스라 다음 10 ms
+#    JTC 가 마지막 홀드 점으로 덮어쓴다 -> 손으로 옮긴 팔이 OFF 순간 이전 자세로 1.6~4.5 초,
+#    관절마다 최대 ~30°/s 로 되돌아갔다 (46/46). Bed Free 가 켜진 동안은 하드웨어가 duty 0 만
+#    보내고 JTC 명령을 안 쓰므로, 그때 "지금 자세" 궤적을 줘서 홀드 점을 바꿔 두고 끈다.
+#  - 로봇이 혼자 움직인 3건이 모두 모터 전원을 켠 지 ~68.2 시간에 났다.
+BEDFREE_HOLD_SEC = 0.3          # 홀드 궤적 길이. 끝나면 JTC 가 그 점을 홀드한다
+BEDFREE_RESPONSE_TIMEOUT_MS = 3000
+BEDFREE_MATCH_DEG = 0.5         # OFF 직전 팔이 홀드 점에서 이만큼 넘게 움직였으면 다시 맞춘다
+BEDFREE_MAX_RETRIES = 2
+JTC_STATE_TOPIC = "/my_robot_arm_controller/controller_state"
+# 하드웨어가 명령을 자르는 범위 (ros2_control_my_robot.xacro 의 min/max, 도). URDF/JOINT_LIMITS_DEG 와
+# 다르다 (J1 ±315 vs -220..90). 손으로 이 밖까지 옮기고 OFF 하면 하드웨어가 한계까지 끌고 간다.
+HW_CLAMP_DEG = [(-220.0, 90.0), (-90.0, 90.0), (-20.0, 270.0),
+                (-95.0, 95.0), (-180.0, 180.0), (-95.0, 95.0)]
+HW_CLAMP_TOL_DEG = 0.5
+MOTOR_CLOCK_PATH = os.path.join(HOME, "cubemars_ros2_control", "scripts", "motor_power_clock.py")
+UPTIME_WARN_H = 48.0
+UPTIME_ALERT_H = 60.0
+
+
+def build_hold_goal(positions, hold_sec=BEDFREE_HOLD_SEC):
+    """지금 자세 한 점짜리 JTC goal (Bed Free 가 켜진 동안 보내므로 팔은 안 움직인다)."""
+    traj = JointTrajectory()
+    traj.joint_names = list(JOINT_NAMES)
+    pt = JointTrajectoryPoint()
+    pt.positions = [float(x) for x in positions]
+    pt.time_from_start = ros_duration(hold_sec)
+    traj.points.append(pt)
+    goal = FollowJointTrajectory.Goal()
+    goal.trajectory = traj
+    return goal
+
+
+def hw_clamp_violation(positions_rad, limits_deg=HW_CLAMP_DEG, tol_deg=HW_CLAMP_TOL_DEG):
+    """하드웨어 한계 밖 관절 [(관절 번호, 각도, 넘은 양)] — 비었으면 괜찮음."""
+    out = []
+    for i, (q, (lo, hi)) in enumerate(zip(positions_rad, limits_deg)):
+        d = math.degrees(q)
+        over = (lo - d) if d < lo else (d - hi) if d > hi else 0.0
+        if over > tol_deg:
+            out.append((i + 1, d, over))
+    return out
+
+
+def clamp_to_hw(positions_rad, limits_deg=HW_CLAMP_DEG):
+    return [min(max(q, math.radians(lo)), math.radians(hi))
+            for q, (lo, hi) in zip(positions_rad, limits_deg)]
+
+
+def uptime_banner(hours, certainty="known"):
+    """모터 가동 시간 경고 (글자, 색) 또는 None. 시간은 내림해서 보인다 (59.9 -> 59)."""
+    if certainty == "unknown":
+        return ("● 모터 전원을 언제 켰는지 모름 (로그 부족) — 확실히 하려면 모터 전원과 "
+                "Robot Launch 를 끄고 다시 켜세요 (~68시간 무명령 움직임 이력)", AMBER)
+    if hours is None or hours < UPTIME_WARN_H:
+        return None
+    if hours >= UPTIME_ALERT_H:
+        return (f"● 모터 전원 켠 지 {int(hours)}시간 — ~68시간에 로봇이 혼자 움직인 일이 "
+                "3번 있었음. 지금 모터 전원과 Robot Launch 를 끄고 다시 켜세요", RED)
+    return (f"● 모터 전원 켠 지 {int(hours)}시간 — 60시간 전에 모터 전원과 Robot Launch 를 "
+            "끄세요 (Robot Launch 재시작만으로는 초기화 안 됨)", AMBER)
+
+
+def motor_power_hours():
+    """(모터 전원 켠 지 몇 시간 또는 None, 근거, 확실도).
+
+    cubemars scripts/motor_power_clock.py 로 런치 로그의 J2/J4 스토퍼 영점을 거슬러 추정한다
+    (Robot Launch 재시작만 하고 모터를 안 끈 세션을 이어서 센다). sys.path 를 건드리지 않으려고
+    파일에서 직접 불러온다. 못 쓰면 ros2_control_node 기동 시각으로 물러선다.
+    """
+    try:
+        spec = importlib.util.spec_from_file_location("motor_power_clock", MOTOR_CLOCK_PATH)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        hours, why, certainty = mod.motor_power_hours()
+        if hours is not None:
+            return hours, why, certainty
+    except Exception:
+        pass
+    started = ros2_control_started_epoch()
+    if started is None:
+        return None, "기동 시각 모름", "none"
+    return max(0.0, (time.time() - started) / 3600.0), "Robot Launch 기동 기준", "fallback"
+
+
+def ros2_control_started_epoch():
+    """돌고 있는 ros2_control_node 의 기동 시각(epoch 초). 못 찾으면 None."""
+    try:
+        with open("/proc/uptime") as f:
+            boot = time.time() - float(f.read().split()[0])
+        clk = os.sysconf("SC_CLK_TCK")
+    except Exception:
+        return None
+    best = None
+    for path in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            with open(path, "rb") as f:
+                cmd = f.read().decode("utf-8", "ignore")
+            if "ros2_control_node" not in cmd.split("\0")[0]:
+                continue
+            with open(path[:-len("cmdline")] + "stat") as f:
+                fields = f.read().rsplit(") ", 1)[1].split()
+            started = boot + float(fields[19]) / clk
+            best = started if best is None else min(best, started)
+        except Exception:
+            continue
+    return best
 
 
 # ⚠️ Tk 8.6.12 + libXft 2.3.4 (Ubuntu 22.04) 는 BMP 밖 글자(🔴 같은 이모지)를 그리다
@@ -2958,6 +3073,19 @@ class LauncherGui:
         self.extruder_status_sub = self.node.create_subscription(
             String, EXTRUDER_STATUS_TOPIC, self.extruder_status_callback, 10)
         # CAN 링크 워치독 상태 (/robot_health, 하드웨어 인터페이스가 1Hz 발행)
+        # Bed Free: ON/OFF 둘 다 런처가 오래 사는 퍼블리셔로 직접 보낸다. OFF 는 홀드 점을 먼저 맞춘다.
+        # 궤적이 도는 중인지는 JTC 상태(reference 가 변하는지)로 본다 — 그때 홀드 goal 을 보내면
+        # 돌던 궤적을 끊으므로 OFF 만 보낸다. (토픽 값을 기억하는 방식은 1회 발행을 놓쳐서 틀렸다.)
+        self.bed_free_pub = self.node.create_publisher(Bool, "/bed_teach/free_drive", 10)
+        self.jtc_state_sub = self.node.create_subscription(
+            JointTrajectoryControllerState, JTC_STATE_TOPIC, self._on_jtc_state, 10)
+        self._jtc_ref = None
+        self._jtc_ref_moved_t = -1e9
+        self._bedfree_token = 0
+        self._bedfree_state = None       # None | "sent" | "accepted"
+        self._bedfree_goal_pos = None
+        self._bedfree_retries = 0
+        self._uptime_cache = (0.0, None, "", "known")  # (조회 시각, 시간, 근거, 확실도)
         self.health_sub = self.node.create_subscription(
             String, "/robot_health", self.robot_health_callback, 10)
         # 2점 베드 교시에서 TCP 좌표를 읽는 용도. TF라 MoveIt이 없어도 된다
@@ -3609,6 +3737,158 @@ class LauncherGui:
             except Exception:                          # noqa: BLE001
                 pass
 
+    # ── Bed Free OFF (홀드 먼저) ──
+
+    def _on_jtc_state(self, msg):
+        ref = list(msg.reference.positions)
+        if self._jtc_ref is not None and len(ref) == len(self._jtc_ref):
+            if any(abs(a - b) > 1e-5 for a, b in zip(ref, self._jtc_ref)):
+                self._jtc_ref_moved_t = time.monotonic()
+        self._jtc_ref = ref
+
+    def jtc_executing(self, within_s=0.3):
+        """JTC 가 궤적을 내보내는 중인가 (reference 가 최근에 변했나)."""
+        return time.monotonic() - self._jtc_ref_moved_t < within_s
+
+    def _publish_bed_free(self, on):
+        m = Bool()
+        m.data = bool(on)
+        for _ in range(3):        # 안전 토픽 — 한 번은 놓칠 수 있다
+            self.bed_free_pub.publish(m)
+
+    def bed_free_on(self):
+        # 진행 중인 OFF 순서를 무효로 한다 — 안 그러면 늦게 OFF 가 나가 방금 흐물하게 만든 팔이 굳는다.
+        self._bedfree_token += 1
+        self._bedfree_state = None
+        self._bedfree_retries = 0
+        self._publish_bed_free(True)
+        self.status_var.set("Bed Free ON — 6축 힘이 빠집니다. 팔을 받치세요")
+
+    def bed_free_off(self):
+        """[Bed Free OFF]. 끄기 **전에** JTC 홀드 점을 지금 자세로 바꾼다 (build_hold_goal 주석)."""
+        if self._bedfree_state is not None:
+            self.status_var.set("Bed Free OFF 진행 중...")
+            return
+        if self.jtc_executing():
+            # 궤적이 도는 중 = Bed Free 가 꺼져 있다 (켜져 있으면 하드웨어가 명령을 안 쓴다).
+            # 홀드 goal 을 보내면 그 궤적을 끊으므로 OFF 만 보낸다.
+            self._publish_bed_free(False)
+            self.status_var.set("Bed Free OFF 발행 (궤적 실행 중이라 홀드 맞추기 생략)")
+            return
+        if not self.joint_state_ready() or len(self.current_joint_positions[:6]) != 6:
+            self._bedfree_ask_force("관절 상태(/joint_states)를 못 읽어 홀드 점을 못 맞췄습니다.")
+            return
+        if not self.trajectory_client.server_is_ready():
+            self._bedfree_ask_force("JTC 액션 서버가 준비되지 않아 홀드 점을 못 맞췄습니다.")
+            return
+        bad = hw_clamp_violation(list(self.current_joint_positions[:6]))
+        if bad:
+            j, deg, over = bad[0]
+            lo, hi = HW_CLAMP_DEG[j - 1]
+            messagebox.showwarning(
+                "Bed Free OFF 보류",
+                f"J{j} 가 {deg:.1f}° 로 하드웨어 한계({lo:.0f}° ~ {hi:.0f}°)를 {over:.1f}° 넘었습니다.\n"
+                "이대로 끄면 하드웨어가 한계까지 끌고 갑니다.\n\n"
+                "손으로 안쪽으로 옮긴 뒤 다시 [Bed Free OFF] 를 누르세요. (Bed Free 는 켜진 채)")
+            self.status_var.set(f"Bed Free OFF 보류 — J{j} 하드웨어 한계 밖 ({deg:.1f}°)")
+            return
+        self._bedfree_retries = 0
+        self._bedfree_send_hold()
+
+    def _bedfree_send_hold(self):
+        # 한계 경계에 아주 살짝(0.5° 이하) 걸친 것은 한계로 잘라서 보낸다 (풀 때 그만큼만 움직임).
+        cur = clamp_to_hw(list(self.current_joint_positions[:6]))
+        self._bedfree_goal_pos = cur
+        self._bedfree_token += 1
+        token = self._bedfree_token
+        self._bedfree_state = "sent"
+        try:
+            fut = self.trajectory_client.send_goal_async(build_hold_goal(cur))
+        except Exception as exc:
+            self._bedfree_state = None
+            self._bedfree_ask_force(f"홀드 goal 을 못 보냈습니다: {exc}")
+            return
+        fut.add_done_callback(
+            lambda f, t=token: self.root.after(0, lambda: self._bedfree_goal_response(f, t)))
+        self.root.after(BEDFREE_RESPONSE_TIMEOUT_MS, lambda t=token: self._bedfree_timeout(t))
+        self.status_var.set("Bed Free OFF: 홀드 점을 지금 자세로 맞추는 중 (팔은 안 움직임)...")
+
+    def _bedfree_goal_response(self, fut, token):
+        if token != self._bedfree_token or self._bedfree_state != "sent":
+            return
+        try:
+            gh = fut.result()
+        except Exception:
+            gh = None
+        if gh is None or not gh.accepted:
+            self._bedfree_state = None
+            self._bedfree_ask_force("JTC 가 홀드 궤적을 거부했습니다.")
+            return
+        self._bedfree_state = "accepted"
+        # 궤적 끝까지 기다리면 JTC 는 그 점을 홀드한다. 그 뒤에 끈다.
+        self.root.after(int((BEDFREE_HOLD_SEC + 0.25) * 1000),
+                        lambda t=token: self._bedfree_release(t))
+
+    def _bedfree_release(self, token):
+        if token != self._bedfree_token or self._bedfree_state != "accepted":
+            return
+        cur = list(self.current_joint_positions[:6])
+        moved = 0.0
+        if len(cur) == 6 and self._bedfree_goal_pos:
+            moved = max(abs(math.degrees(a - b)) for a, b in zip(cur, self._bedfree_goal_pos))
+        ref = self._jtc_ref
+        if (ref is not None and len(ref) == 6 and self._bedfree_goal_pos
+                and max(abs(a - b) for a, b in zip(ref, self._bedfree_goal_pos)) > math.radians(0.2)):
+            # 그사이 다른 궤적(스크립트·조그)이 JTC 를 쓰기 시작했다 — 홀드를 또 보내면 그걸 끊는다.
+            self._bedfree_state = None
+            self._publish_bed_free(False)
+            self.status_var.set("Bed Free OFF 발행 (다른 궤적이 JTC 사용 중이라 홀드 맞추기 중단)")
+            return
+        if moved > BEDFREE_MATCH_DEG and self._bedfree_retries < BEDFREE_MAX_RETRIES:
+            # 누르는 사이 팔이 움직였다 — 그대로 끄면 그만큼 되돌아간다. 다시 맞춘다.
+            self._bedfree_retries += 1
+            self._bedfree_state = None
+            self._bedfree_send_hold()
+            self.status_var.set(f"팔이 {moved:.1f}° 움직였음 — 홀드 다시 맞추는 중 "
+                                f"({self._bedfree_retries}/{BEDFREE_MAX_RETRIES})")
+            return
+        self._bedfree_state = None
+        self._publish_bed_free(False)
+        text = "Bed Free OFF 완료 — 팔이 단단해졌는지 확인하세요"
+        if moved > BEDFREE_MATCH_DEG:
+            text += f" (팔이 계속 움직여 {moved:.1f}° 차이 — 그만큼 되돌아갈 수 있음)"
+        self.status_var.set(text)
+
+    def _bedfree_timeout(self, token):
+        if token != self._bedfree_token or self._bedfree_state != "sent":
+            return
+        self._bedfree_state = None
+        self._bedfree_token += 1          # 늦게 온 응답은 무시
+        self._bedfree_ask_force("JTC 응답이 3초 안에 안 왔습니다.")
+
+    def _bedfree_ask_force(self, reason):
+        if messagebox.askyesno(
+                "Bed Free OFF",
+                f"{reason}\n\n그래도 끄면 팔이 Bed Free 전 자세로 몇 초 움직일 수 있습니다 "
+                "(관절마다 최대 초당 30° 정도).\n팔 주변을 비우고 끌까요?\n\n"
+                "[아니오] = 켜 둔 채로 둔다 (팔을 받치고 있어야 함)", default="no"):
+            self._publish_bed_free(False)
+            self.status_var.set("Bed Free OFF 발행 (홀드 맞추기 없이)")
+        else:
+            self.status_var.set("Bed Free 그대로 켜져 있음 — 팔을 받치세요")
+
+    # ── 장시간 가동 경고 ──
+
+    def robot_uptime_hours(self):
+        """모터 전원 켠 지 몇 시간 (motor_power_hours). 로그를 30초에 한 번만 훑는다."""
+        now = time.time()
+        checked, hours, why, certainty = self._uptime_cache
+        if now - checked > 30.0:
+            hours, why, certainty = motor_power_hours()
+            self._uptime_cache = (now, hours, why, certainty)
+            return hours
+        return None if hours is None else hours + (now - checked) / 3600.0
+
     # ── CAN 헬스 배너 ──
 
     def robot_health_callback(self, msg):
@@ -3631,6 +3911,14 @@ class LauncherGui:
             self.health_banner.pack_forget()
             self._health_banner_visible = False
 
+    def _show_uptime_or_hide(self):
+        hours = self.robot_uptime_hours()
+        msg = uptime_banner(hours, self._uptime_cache[3])
+        if msg:
+            self._show_health_banner(*msg)
+        else:
+            self._hide_health_banner()
+
     def _update_health_banner(self):
         robot_on = self.robot_ready_var.get() == "ON"
         age = time.time() - self.last_health_time if self.last_health_time else None
@@ -3642,7 +3930,7 @@ class LauncherGui:
             self.last_health = None
             self.last_health_time = 0.0
         elif h is None:
-            self._hide_health_banner()
+            self._show_uptime_or_hide()
         elif age is not None and age > 5.0:
             self._show_health_banner(
                 f"● /robot_health 수신 두절 ({age:.0f}초) — ros2_control 정지/행 의심. "
@@ -3661,7 +3949,7 @@ class LauncherGui:
                     "모터 전원이 꺼졌다 켜졌으면 영점이 없어졌으니 Robot Launch 재시작. "
                     "Bed Free 토글로 풀면 이전 목표 자세로 움직일 수 있음 (주변 비우기)", AMBER)
             else:
-                self._hide_health_banner()
+                self._show_uptime_or_hide()
 
         self.root.after(1000, self._update_health_banner)
 
@@ -3999,6 +4287,10 @@ class LauncherGui:
             self.open_circle_window(); return
         if item["command"] == "__excalib__":
             self.open_excalib_window(); return
+        if item["command"] == "__bedfree_off__":
+            self.bed_free_off(); return
+        if item["command"] == "__bedfree_on__":
+            self.bed_free_on(); return
         # 그래프를 한 번만 조회해서 아래 판정에 전부 재사용한다.
         # (예전엔 버튼 한 번 누를 때마다 blocking probe를 최대 4번 돌려 몇 초씩 멈췄다.)
         nodes = self.live_nodes()
@@ -4057,6 +4349,10 @@ def print_dry_run():
             print("  [Teach Bed 2-Point GUI 창 열기]")
         elif item["command"] == "__circle__":
             print("  [원 그리기 설정 창 열기]")
+        elif item["command"] == "__bedfree_off__":
+            print("  [JTC 홀드를 지금 자세로 맞춘 뒤 /bed_teach/free_drive false 발행]")
+        elif item["command"] == "__bedfree_on__":
+            print("  [/bed_teach/free_drive true 발행]")
         elif item["command"] == "__excalib__":
             print("  [압출 캘리브레이션 창 열기]")
         else:
