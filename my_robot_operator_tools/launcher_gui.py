@@ -17,6 +17,7 @@ import rclpy
 import tf2_ros
 from rclpy.action import ActionClient
 from rclpy.executors import SingleThreadedExecutor
+from action_msgs.msg import GoalStatus
 from action_msgs.srv import CancelGoal
 from builtin_interfaces.msg import Duration as RosDuration
 from control_msgs.action import FollowJointTrajectory
@@ -2130,6 +2131,21 @@ class TeachBed2PointWindow:
 NUDGE_FLIP_PATH = os.path.join(HOME, ".config", "my_robot_operator_tools", "nudge_flip_lr")
 # 몇 mm 움직이는데 관절이 이만큼 넘게 돌면 IK 가 다른 자세(손목 뒤집힘 등)로 튄 것 -> 거부
 NUDGE_MAX_JOINT_JUMP_DEG = 10.0
+# 속도 상한. 관절 버튼은 기존 Joint 탭과 같은 5°/s. 노즐 버튼은 관절 속도만 막으면
+# 10 mm 가 0.4 초(25 mm/s)에 끝나 기존 TCP 탭 최대(5 mm/0.4 s = 12.5 mm/s)의 2배가 됐다
+# (2026-10-15 수정) -> 노즐 이동 거리로도 막는다.
+NUDGE_JOINT_SPEED_DEG_S = 5.0
+NUDGE_IK_JOINT_SPEED_DEG_S = 10.0
+NUDGE_CART_SPEED_MM_S = 10.0
+NUDGE_MIN_DURATION_S = 0.4
+
+
+def nudge_duration(max_joint_delta_deg, joint_speed_deg_s, move_mm=0.0,
+                   cart_speed_mm_s=NUDGE_CART_SPEED_MM_S):
+    """한 번 이동에 쓸 시간(초): 최소 시간, 관절 속도 상한, 노즐 속도 상한 중 가장 긴 것."""
+    return max(NUDGE_MIN_DURATION_S,
+               abs(max_joint_delta_deg) / joint_speed_deg_s,
+               abs(move_mm) / cart_speed_mm_s)
 
 
 def nudge_direction(tcp_xyz, kind, flip_lr=False):
@@ -2396,7 +2412,7 @@ class JointJogWindow:
         if err:
             self.status_var.set(f"거부: {err}")
             return
-        self._nudge_send(target, f"J{index+1} {step:+g}°", max_speed_deg_s=5.0)
+        self._nudge_send(target, f"J{index+1} {step:+g}°", NUDGE_JOINT_SPEED_DEG_S)
 
     def _nudge_cart(self, kind):
         if not self._nudge_ready(need_moveit=True):
@@ -2423,14 +2439,16 @@ class JointJogWindow:
         req.ik_request.pose_stamped = pose
         req.ik_request.timeout = ros_duration(0.5)
         current = list(self.launcher.current_joint_positions[:6])
+        step_mm = float(self.nudge_mm_var.get())
         label = {"up": "위로", "down": "아래로", "out": "멀리", "in": "가까이",
-                 "left": "왼쪽", "right": "오른쪽"}[kind] + f" {float(self.nudge_mm_var.get()):g}mm"
+                 "left": "왼쪽", "right": "오른쪽"}[kind] + f" {step_mm:g}mm"
         self._nudge_busy, self._nudge_busy_since = True, time.time()  # IK 계산 중에도 연타 막기
         fut = self.launcher.ik_client.call_async(req)
-        fut.add_done_callback(lambda f: self.win.after(0, lambda: self._nudge_after_ik(f, current, label)))
+        fut.add_done_callback(
+            lambda f: self.win.after(0, lambda: self._nudge_after_ik(f, current, label, step_mm)))
         self.status_var.set(f"{label}: 계산 중...")
 
-    def _nudge_after_ik(self, future, current, label):
+    def _nudge_after_ik(self, future, current, label, step_mm):
         self._nudge_busy = False
         try:
             resp = future.result()
@@ -2449,13 +2467,13 @@ class JointJogWindow:
         if err:
             self.status_var.set(f"{label}: {err}")
             return
-        self._nudge_send(target, label, max_speed_deg_s=10.0)
+        self._nudge_send(target, label, NUDGE_IK_JOINT_SPEED_DEG_S, move_mm=step_mm)
 
-    def _nudge_send(self, target, label, max_speed_deg_s):
-        """_send_joint_target 과 같지만 끝날 때까지 다음 버튼을 막고, 정지용 핸들을 쥔다."""
+    def _nudge_send(self, target, label, joint_speed_deg_s, move_mm=0.0):
+        """_send_joint_target 과 같지만 끝날 때까지 다음 버튼을 막는다."""
         current = list(self.launcher.current_joint_positions[:6])
         max_delta = max(abs(math.degrees(t - c)) for c, t in zip(current, target))
-        dur = max(0.4, max_delta / max_speed_deg_s)
+        dur = nudge_duration(max_delta, joint_speed_deg_s, move_mm)
         msg = JointTrajectory()
         msg.joint_names = JOINT_NAMES
         for r, ts in ((0.0, 0.0), (1.0, dur)):
@@ -2487,9 +2505,16 @@ class JointJogWindow:
         def _res(f):
             try:
                 r = f.result(); code = r.result.error_code if r and r.result else None
+                status = r.status if r else None
             except Exception as e:
                 _done(f"결과 실패: {e}"); return
-            _done(f"완료 → {label}" if code == 0 else f"{label}: 중단됨 (error_code={code})")
+            # 취소된 goal 도 error_code 는 기본값 0 이라 status 까지 봐야 한다
+            if status == GoalStatus.STATUS_SUCCEEDED and code == 0:
+                _done(f"완료 → {label}")
+            elif status == GoalStatus.STATUS_CANCELED:
+                _done(f"{label}: 취소됨 (정지)")
+            else:
+                _done(f"{label}: 중단됨 (status={status}, error_code={code})")
 
         self.launcher.trajectory_client.send_goal_async(goal).add_done_callback(_resp)
 
