@@ -17,6 +17,10 @@ TCP 탭은 X/Y/Z 가 base/bed 중 뭔지 헷갈림.
 - 기존 Joint 탭도 열 때 로봇 각도로 동기화 (0° 슬라이더 위험 제거).
 - 순수 계산 `nudge_direction`/`nudge_joint_target`/`nudge_check_ik_target` + `test_nudge.py`(31).
 - **현장 검증 필요**: 실제 방향(특히 좌우), 5/10 mm 단계에서 관절 보간 경로가 충분히 직선인지.
+- (같은 날 수정) 노즐 버튼이 관절 속도(10°/s)만 막아서 10 mm 가 0.4초 = **25 mm/s** 였다
+  (기존 TCP 탭 최대 12.5 mm/s 의 2배). `nudge_duration` 으로 노즐 속도 10 mm/s 상한 추가
+  (10 mm = 1.0초, 5 mm = 0.5초). 결과 판정에 goal status 추가 (취소된 goal 도 error_code=0 이라
+  [정지] 후 "완료"로 보일 수 있었음). test_nudge 39개.
 
 ## 2026-10-15 — 체크리스트 B(배합)에 보관·휴지 항목
 

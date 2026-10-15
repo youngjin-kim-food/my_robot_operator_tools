@@ -6,6 +6,7 @@
   1. 위/아래는 base Z, 멀리/가까이는 기둥->노즐 수평 방향, 좌/우는 그 수직 (좌우 바꾸기 반영)
   2. 관절 한 칸은 그 관절만 바뀌고, 리미트(J3 -20° 등) 밖이면 거부
   3. IK 해가 몇 mm 이동에 관절을 10° 넘게 돌리면(자세 뒤집힘) 거부, 2π 감김은 가까운 쪽으로
+  4. 속도 상한: 노즐 10 mm 가 25 mm/s 로 가던 문제(관절 속도만 막음) 재발 방지
 """
 import math
 import os
@@ -13,7 +14,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from my_robot_operator_tools.launcher_gui import (  # noqa: E402
-    JOINT_LIMITS_DEG, nudge_check_ik_target, nudge_direction, nudge_joint_target)
+    JOINT_LIMITS_DEG, NUDGE_CART_SPEED_MM_S, NUDGE_IK_JOINT_SPEED_DEG_S, NUDGE_JOINT_SPEED_DEG_S,
+    nudge_check_ik_target, nudge_direction, nudge_duration, nudge_joint_target)
 
 OK = FAIL = 0
 
@@ -90,6 +92,17 @@ c2 = list(cur); c2[2] = math.radians(-19.5)
 ik = list(c2); ik[2] = math.radians(-21.0)
 t, err = nudge_check_ik_target(c2, ik)
 check("IK 해가 J3 리미트 밖이면 거부", t is None and "J3" in err, err or "")
+
+print("4. 속도 상한")
+check("관절 1° = 최소 0.4초", abs(nudge_duration(1.0, NUDGE_JOINT_SPEED_DEG_S) - 0.4) < 1e-9)
+check("관절 5° = 1초 (5°/s)", abs(nudge_duration(5.0, NUDGE_JOINT_SPEED_DEG_S) - 1.0) < 1e-9)
+for mm, delta in ((1.0, 0.3), (5.0, 1.5), (10.0, 3.0)):
+    d = nudge_duration(delta, NUDGE_IK_JOINT_SPEED_DEG_S, mm)
+    check(f"노즐 {mm:g} mm 평균 속도 <= {NUDGE_CART_SPEED_MM_S:g} mm/s", mm / d <= NUDGE_CART_SPEED_MM_S + 1e-9,
+          f"{d:.2f}초, {mm / d:.1f} mm/s")
+check("노즐 10 mm 는 1초 이상 (예전 0.4초)", nudge_duration(3.0, NUDGE_IK_JOINT_SPEED_DEG_S, 10.0) >= 1.0)
+check("관절이 크게 돌면 관절 상한이 이김", abs(nudge_duration(20.0, NUDGE_IK_JOINT_SPEED_DEG_S, 1.0) - 2.0) < 1e-9)
+check("음수 입력도 크기로", nudge_duration(-5.0, NUDGE_JOINT_SPEED_DEG_S, -10.0) >= 1.0)
 
 print(f"\n{OK}개 통과, {FAIL}개 실패")
 sys.exit(1 if FAIL else 0)
