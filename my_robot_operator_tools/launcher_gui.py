@@ -535,7 +535,8 @@ COMMANDS = [
     },
     {
         "label": "Joint Jog",
-        "description": "개별 Joint를 목표 위치로 수동 이동.",
+        "description": "툭툭 이동: 버튼 한 번에 노즐 1~10mm / 관절 1~5° 바로 이동.\n"
+                       "Joint·TCP 탭: 예전 방식(목표 지정).",
         "title": "Joint Jog",
         "command": "__jog__",
     },
@@ -2116,6 +2117,101 @@ class TeachBed2PointWindow:
 
 
 # ─────────────────────────────────────────────────────────────
+#  툭툭 이동 (Jog 창 첫 탭) — 순수 계산은 여기, 테스트: test_nudge.py
+# ─────────────────────────────────────────────────────────────
+#
+# 왜 (2026-10-15): 기존 Jog 는 쓰기 어렵다는 사용자 의견.
+#   - Joint 탭: 슬라이더를 맞춘 뒤 [목표로 이동]을 따로 눌러야 하고, 슬라이더가 0°에서
+#     시작해서 동기화를 잊고 누르면 전 관절이 0° 로 간다.
+#   - TCP 탭: X/Y/Z 가 base 인지 bed(u/v/법선, 왼손 좌표계)인지 헷갈린다.
+# 그래서 "한 번 누르면 바로 조금 움직이는" 버튼만 둔다. 방향은 사람이 서 있는 위치와
+# 상관없이 뜻이 같은 것으로: 위/아래(base Z), 멀리/가까이(로봇 기둥에서 노즐까지 수평 방향),
+# 좌/우(그 수직 방향, 사람이 서는 쪽에 따라 반대일 수 있어 [좌우 바꾸기]로 저장).
+NUDGE_FLIP_PATH = os.path.join(HOME, ".config", "my_robot_operator_tools", "nudge_flip_lr")
+# 몇 mm 움직이는데 관절이 이만큼 넘게 돌면 IK 가 다른 자세(손목 뒤집힘 등)로 튄 것 -> 거부
+NUDGE_MAX_JOINT_JUMP_DEG = 10.0
+
+
+def nudge_direction(tcp_xyz, kind, flip_lr=False):
+    """툭툭 이동 방향 (base 좌표 단위벡터).
+
+    kind: "up" "down" "out"(멀리) "in"(가까이) "left" "right"
+    out/in/left/right 는 노즐의 수평 위치로 정한다. 노즐이 로봇 기둥 바로 위
+    (수평 거리 < 20 mm)면 방향이 정의되지 않으므로 base +X 를 '멀리'로 쓴다.
+    left 는 위에서 내려다볼 때 반시계 방향 (로봇 뒤에서 앞을 볼 때 왼쪽).
+    """
+    if kind == "up":
+        return [0.0, 0.0, 1.0]
+    if kind == "down":
+        return [0.0, 0.0, -1.0]
+    x, y = float(tcp_xyz[0]), float(tcp_xyz[1])
+    r = math.hypot(x, y)
+    out = [x / r, y / r, 0.0] if r >= 0.020 else [1.0, 0.0, 0.0]
+    left = [-out[1], out[0], 0.0]
+    if flip_lr:
+        left = [-left[0], -left[1], 0.0]
+    if kind == "out":
+        return out
+    if kind == "in":
+        return [-out[0], -out[1], 0.0]
+    if kind == "left":
+        return left
+    if kind == "right":
+        return [-left[0], -left[1], 0.0]
+    raise ValueError(f"모르는 방향: {kind}")
+
+
+def nudge_joint_target(current_rad, index, step_deg, limits_deg=None):
+    """관절 하나만 step_deg 만큼. (목표 rad 리스트, None) 또는 (None, 이유)."""
+    limits_deg = limits_deg or JOINT_LIMITS_DEG
+    if index < 0 or index >= len(current_rad):
+        return None, f"J{index + 1} 없음"
+    lo, hi = limits_deg[index]
+    new_deg = math.degrees(current_rad[index]) + float(step_deg)
+    if new_deg < lo or new_deg > hi:
+        return None, f"J{index + 1} 리미트({lo:.0f}° ~ {hi:.0f}°) 밖: {new_deg:.1f}°"
+    target = list(current_rad)
+    target[index] = math.radians(new_deg)
+    return target, None
+
+
+def nudge_check_ik_target(current_rad, ik_rad, limits_deg=None,
+                          max_jump_deg=NUDGE_MAX_JOINT_JUMP_DEG):
+    """IK 해를 현재 자세에 가장 가까운 각도로 맞추고 검사. (목표, None) 또는 (None, 이유)."""
+    limits_deg = limits_deg or JOINT_LIMITS_DEG
+    target = []
+    for i, (cur, raw) in enumerate(zip(current_rad, ik_rad)):
+        nearest = cur + ((raw - cur + math.pi) % (2.0 * math.pi) - math.pi)
+        deg = math.degrees(nearest)
+        lo, hi = limits_deg[i]
+        if deg < lo - 0.1 or deg > hi + 0.1:
+            return None, f"J{i + 1} 리미트 밖: {deg:.1f}°"
+        jump = abs(math.degrees(nearest - cur))
+        if jump > max_jump_deg:
+            return None, (f"J{i + 1} 이 {jump:.0f}° 나 돌아야 함 (자세가 뒤집히는 해) — "
+                          f"거부. 관절 버튼으로 자세를 바꾸고 다시")
+        target.append(nearest)
+    return target, None
+
+
+def load_nudge_flip():
+    try:
+        with open(NUDGE_FLIP_PATH, encoding="utf-8") as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return False
+
+
+def save_nudge_flip(flip):
+    try:
+        os.makedirs(os.path.dirname(NUDGE_FLIP_PATH), exist_ok=True)
+        with open(NUDGE_FLIP_PATH, "w", encoding="utf-8") as f:
+            f.write("1" if flip else "0")
+    except OSError:
+        pass
+
+
+# ─────────────────────────────────────────────────────────────
 #  Joint Jog 창
 # ─────────────────────────────────────────────────────────────
 
@@ -2139,7 +2235,19 @@ class JointJogWindow:
         self.slider_vars = []
         self.value_labels = []
         self.status_var = tk.StringVar(value="준비됨")
+        self.nudge_mm_var = tk.DoubleVar(value=5.0)
+        self.nudge_deg_var = tk.DoubleVar(value=2.0)
+        self.nudge_flip_var = tk.BooleanVar(value=load_nudge_flip())
+        self.nudge_pos_var = tk.StringVar(value="노즐 위치: --")
+        self._nudge_busy = False
+        self._nudge_busy_since = 0.0
+        self._nudge_buttons = []
         self._build_ui()
+        # 슬라이더가 0° 에서 시작하면 [목표로 이동] 한 번에 전 관절이 0° 로 간다 -> 열 때 동기화
+        if self.launcher.joint_state_ready():
+            self._sync()
+            self.status_var.set("준비됨 — 툭툭 이동 버튼은 누르면 바로 움직입니다")
+        self._nudge_tick()
 
     def _build_ui(self):
         frame = tk.Frame(self.win, bg=BG_DARK, padx=18, pady=16)
@@ -2151,17 +2259,246 @@ class JointJogWindow:
         notebook = ttk.Notebook(frame)
         notebook.pack(fill="both", expand=True, pady=(10, 0))
 
+        nudge_tab = tk.Frame(notebook, bg=BG_DARK, padx=4, pady=6)
         joint_tab = tk.Frame(notebook, bg=BG_DARK, padx=4, pady=6)
         tcp_tab = tk.Frame(notebook, bg=BG_DARK, padx=4, pady=6)
-        notebook.add(joint_tab, text="Joint")
+        notebook.add(nudge_tab, text="툭툭 이동")
+        notebook.add(joint_tab, text="Joint (목표 지정)")
         notebook.add(tcp_tab, text="TCP")
 
+        self._build_nudge_tab(nudge_tab)
         self._build_joint_tab(joint_tab)
         self._build_tcp_tab(tcp_tab)
 
         tk.Label(frame, textvariable=self.status_var, fg=TEXT_DIM, bg=BG_DARK,
                  font=("Sans", 9)).pack(anchor="w", pady=(10, 0))
 
+    # ── 툭툭 이동 탭 ──────────────────────────────────────────
+    def _build_nudge_tab(self, frame):
+        tk.Label(frame, text="누르면 바로 조금씩 움직입니다. 움직이는 동안은 다음 버튼이 무시됩니다.",
+                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 9)).pack(anchor="w", pady=(6, 2))
+        tk.Label(frame, textvariable=self.nudge_pos_var, fg=TEXT, bg=BG_DARK,
+                 font=("Monospace", 10)).pack(anchor="w", pady=(0, 6))
+
+        body = tk.Frame(frame, bg=BG_DARK)
+        body.pack(fill="x")
+
+        # 왼쪽: 노즐 이동 (자세 유지)
+        lb = tk.Frame(body, bg=BORDER)
+        lb.pack(side="left", fill="y", padx=(0, 10))
+        left = tk.Frame(lb, bg=BG_PANEL, padx=12, pady=10)
+        left.pack(fill="both", expand=True, padx=1, pady=1)
+        tk.Label(left, text="노즐 이동 (노즐 방향은 그대로)", fg=MINT, bg=BG_PANEL,
+                 font=("Sans", 10, "bold")).pack(anchor="w")
+        st = tk.Frame(left, bg=BG_PANEL)
+        st.pack(anchor="w", pady=(6, 8))
+        for v in (1.0, 5.0, 10.0):
+            ttk.Radiobutton(st, text=f"{v:g} mm", variable=self.nudge_mm_var, value=v).pack(side="left", padx=3)
+
+        big = ("Sans", 12, "bold")
+        grid = tk.Frame(left, bg=BG_PANEL)
+        grid.pack(anchor="w")
+        cells = (("멀리 ▲", "out", 0, 1), ("◀ 왼쪽", "left", 1, 0), ("오른쪽 ▶", "right", 1, 2),
+                 ("가까이 ▼", "in", 2, 1))
+        for text, kind, r, c in cells:
+            b = _btn(grid, text, lambda k=kind: self._nudge_cart(k), width=8, font=big)
+            b.grid(row=r, column=c, padx=3, pady=3)
+            self._nudge_buttons.append(b)
+        zc = tk.Frame(grid, bg=BG_PANEL)
+        zc.grid(row=0, column=4, rowspan=3, padx=(18, 0))
+        for text, kind in (("위로 ⤒", "up"), ("아래로 ⤓", "down")):
+            b = _btn(zc, text, lambda k=kind: self._nudge_cart(k), width=8, font=big)
+            b.pack(pady=6)
+            self._nudge_buttons.append(b)
+        ttk.Checkbutton(left, text="좌우 바꾸기 (왼쪽을 눌렀는데 오른쪽으로 가면 체크)",
+                        variable=self.nudge_flip_var,
+                        command=lambda: save_nudge_flip(self.nudge_flip_var.get())
+                        ).pack(anchor="w", pady=(10, 0))
+        tk.Label(left, text="멀리/가까이 = 로봇 기둥에서 노즐 쪽으로 / 기둥 쪽으로 (수평)",
+                 fg=TEXT_DIM, bg=BG_PANEL, font=("Sans", 8)).pack(anchor="w", pady=(4, 0))
+
+        # 오른쪽: 관절 하나씩
+        rb = tk.Frame(body, bg=BORDER)
+        rb.pack(side="left", fill="y")
+        right = tk.Frame(rb, bg=BG_PANEL, padx=12, pady=10)
+        right.pack(fill="both", expand=True, padx=1, pady=1)
+        tk.Label(right, text="관절 하나씩", fg=MINT, bg=BG_PANEL,
+                 font=("Sans", 10, "bold")).pack(anchor="w")
+        st2 = tk.Frame(right, bg=BG_PANEL)
+        st2.pack(anchor="w", pady=(6, 8))
+        for v in (1.0, 2.0, 5.0):
+            ttk.Radiobutton(st2, text=f"{v:g}°", variable=self.nudge_deg_var, value=v).pack(side="left", padx=3)
+        self._nudge_joint_labels = []
+        for i in range(6):
+            row = tk.Frame(right, bg=BG_PANEL)
+            row.pack(anchor="w", pady=2)
+            tk.Label(row, text=f"J{i+1}", width=3, font=("Monospace", 10, "bold"),
+                     fg=MINT, bg=BG_PANEL).pack(side="left")
+            b = _btn(row, " − ", lambda i=i: self._nudge_joint(i, -1), font=("Sans", 10, "bold"))
+            b.pack(side="left", padx=(4, 2))
+            self._nudge_buttons.append(b)
+            lbl = tk.Label(row, text="   --  ", width=8, anchor="e", fg=TEXT, bg=BG_PANEL,
+                           font=("Monospace", 10))
+            lbl.pack(side="left")
+            self._nudge_joint_labels.append(lbl)
+            b = _btn(row, " + ", lambda i=i: self._nudge_joint(i, +1), font=("Sans", 10, "bold"))
+            b.pack(side="left", padx=(2, 0))
+            self._nudge_buttons.append(b)
+
+        stop = tk.Button(frame, text="■  정지", command=self._nudge_stop,
+                         bg=STOP_BG, fg="#f87171", activebackground=STOP_HOVER,
+                         activeforeground="#fca5a5", font=("Sans", 12, "bold"),
+                         bd=0, relief="flat", cursor="hand2", padx=18, pady=6)
+        stop.pack(anchor="w", pady=(12, 0))
+
+    def _nudge_tick(self):
+        """0.5초마다 노즐 위치·관절 각도 표시 (TF 라 MoveIt 없어도 됨)."""
+        try:
+            if not self.win.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        try:
+            t = self.launcher.tf_buffer.lookup_transform(BASE_LINK, TCP_LINK, rclpy.time.Time())
+            p = t.transform.translation
+            self.nudge_pos_var.set(f"노즐 위치 (base): X={p.x*1000:7.1f}  Y={p.y*1000:7.1f}  "
+                                   f"Z={p.z*1000:7.1f} mm" + ("   [이동 중]" if self._nudge_busy else ""))
+        except Exception:
+            self.nudge_pos_var.set("노즐 위치: -- (Robot Launch 전이거나 TF 없음)")
+        cur = self.launcher.current_joint_positions[:6]
+        if self.launcher.joint_state_ready() and len(cur) == 6:
+            for lbl, rad in zip(self._nudge_joint_labels, cur):
+                lbl.config(text=f"{math.degrees(rad):7.1f}°")
+        self.win.after(500, self._nudge_tick)
+
+    def _nudge_ready(self, need_moveit):
+        # 결과 콜백이 끝내 안 오면(컨트롤러가 죽는 등) 버튼이 영영 잠기므로 20초 지나면 푼다
+        if self._nudge_busy and time.time() - self._nudge_busy_since < 20.0:
+            self.status_var.set("아직 움직이는 중 — 끝나면 다시 누르세요")
+            return False
+        if not self.launcher.joint_state_ready() or len(self.launcher.current_joint_positions) < 6:
+            self.status_var.set("Joint 상태 없음 — Robot Launch 확인")
+            return False
+        if not self.launcher.trajectory_client.server_is_ready():
+            self.status_var.set("JTC Action 서버 준비 안됨 — Robot Launch 확인")
+            return False
+        if need_moveit and not self.launcher.ik_client.service_is_ready():
+            self.status_var.set("노즐 이동은 MoveIt 필요 — [MoveIt Launch] 먼저 (관절 버튼은 없어도 됨)")
+            return False
+        return True
+
+    def _nudge_joint(self, index, direction):
+        if not self._nudge_ready(need_moveit=False):
+            return
+        current = list(self.launcher.current_joint_positions[:6])
+        step = float(self.nudge_deg_var.get()) * direction
+        target, err = nudge_joint_target(current, index, step)
+        if err:
+            self.status_var.set(f"거부: {err}")
+            return
+        self._nudge_send(target, f"J{index+1} {step:+g}°", max_speed_deg_s=5.0)
+
+    def _nudge_cart(self, kind):
+        if not self._nudge_ready(need_moveit=True):
+            return
+        try:
+            t = self.launcher.tf_buffer.lookup_transform(BASE_LINK, TCP_LINK, rclpy.time.Time())
+        except Exception as e:
+            self.status_var.set(f"노즐 위치를 못 읽음: {e}")
+            return
+        p, q = t.transform.translation, t.transform.rotation
+        d = nudge_direction([p.x, p.y, p.z], kind, self.nudge_flip_var.get())
+        step_m = float(self.nudge_mm_var.get()) * 0.001
+        pose = PoseStamped()
+        pose.header.frame_id = BASE_LINK
+        pose.pose.position.x = p.x + d[0] * step_m
+        pose.pose.position.y = p.y + d[1] * step_m
+        pose.pose.position.z = p.z + d[2] * step_m
+        pose.pose.orientation = q
+        req = GetPositionIK.Request()
+        req.ik_request.group_name = PLANNING_GROUP
+        req.ik_request.robot_state = self._current_robot_state()
+        req.ik_request.avoid_collisions = True
+        req.ik_request.ik_link_name = TCP_LINK
+        req.ik_request.pose_stamped = pose
+        req.ik_request.timeout = ros_duration(0.5)
+        current = list(self.launcher.current_joint_positions[:6])
+        label = {"up": "위로", "down": "아래로", "out": "멀리", "in": "가까이",
+                 "left": "왼쪽", "right": "오른쪽"}[kind] + f" {float(self.nudge_mm_var.get()):g}mm"
+        self._nudge_busy, self._nudge_busy_since = True, time.time()  # IK 계산 중에도 연타 막기
+        fut = self.launcher.ik_client.call_async(req)
+        fut.add_done_callback(lambda f: self.win.after(0, lambda: self._nudge_after_ik(f, current, label)))
+        self.status_var.set(f"{label}: 계산 중...")
+
+    def _nudge_after_ik(self, future, current, label):
+        self._nudge_busy = False
+        try:
+            resp = future.result()
+        except Exception as e:
+            self.status_var.set(f"IK 실패: {e}")
+            return
+        if resp is None or resp.error_code.val != 1:
+            code = None if resp is None else resp.error_code.val
+            self.status_var.set(f"{label}: 갈 수 없는 위치 (IK error_code={code}) — 거기까지가 한계")
+            return
+        by_name = dict(zip(resp.solution.joint_state.name, resp.solution.joint_state.position))
+        if not all(n in by_name for n in JOINT_NAMES):
+            self.status_var.set("IK 결과에 필요한 joint가 없음")
+            return
+        target, err = nudge_check_ik_target(current, [float(by_name[n]) for n in JOINT_NAMES])
+        if err:
+            self.status_var.set(f"{label}: {err}")
+            return
+        self._nudge_send(target, label, max_speed_deg_s=10.0)
+
+    def _nudge_send(self, target, label, max_speed_deg_s):
+        """_send_joint_target 과 같지만 끝날 때까지 다음 버튼을 막고, 정지용 핸들을 쥔다."""
+        current = list(self.launcher.current_joint_positions[:6])
+        max_delta = max(abs(math.degrees(t - c)) for c, t in zip(current, target))
+        dur = max(0.4, max_delta / max_speed_deg_s)
+        msg = JointTrajectory()
+        msg.joint_names = JOINT_NAMES
+        for r, ts in ((0.0, 0.0), (1.0, dur)):
+            pt = JointTrajectoryPoint()
+            pt.positions = [c + (t - c) * r for c, t in zip(current, target)]
+            pt.time_from_start = ros_duration(ts)
+            msg.points.append(pt)
+        goal = FollowJointTrajectory.Goal()
+        goal.trajectory = msg
+        goal.path_tolerance = [self._jtol(n, math.radians(180.0)) for n in JOINT_NAMES]
+        goal.goal_tolerance = [self._jtol(n, math.radians(2.0)) for n in JOINT_NAMES]
+        goal.goal_time_tolerance = RosDuration(sec=5, nanosec=0)
+        self._nudge_busy, self._nudge_busy_since = True, time.time()
+        self.status_var.set(f"{label} 이동 중 ({dur:.1f}초)")
+
+        def _done(text):
+            self._nudge_busy = False
+            self.win.after(0, lambda: self.status_var.set(text))
+
+        def _resp(f):
+            try:
+                gh = f.result()
+            except Exception as e:
+                _done(f"Goal 전송 실패: {e}"); return
+            if gh is None or not gh.accepted:
+                _done("JTC에서 Goal 거부됨"); return
+            gh.get_result_async().add_done_callback(_res)
+
+        def _res(f):
+            try:
+                r = f.result(); code = r.result.error_code if r and r.result else None
+            except Exception as e:
+                _done(f"결과 실패: {e}"); return
+            _done(f"완료 → {label}" if code == 0 else f"{label}: 중단됨 (error_code={code})")
+
+        self.launcher.trajectory_client.send_goal_async(goal).add_done_callback(_resp)
+
+    def _nudge_stop(self):
+        self.launcher.emergency_stop()
+        self._nudge_busy = False
+        self.status_var.set("정지 요청 보냄")
+
+    # ── Joint 탭 ──────────────────────────────────────────────
     def _build_joint_tab(self, frame):
         ctrl = tk.Frame(frame, bg=BG_DARK)
         ctrl.pack(fill="x", pady=(10, 4))
