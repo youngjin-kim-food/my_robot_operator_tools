@@ -5,6 +5,8 @@
 여기서 못 박는 것:
   1. 위/아래는 base Z, 멀리/가까이는 기둥->노즐 수평 방향, 좌/우는 그 수직 (좌우 바꾸기 반영)
   2. 관절 한 칸은 그 관절만 바뀌고, 리미트(J3 -20° 등) 밖이면 거부
+  2b. (10-16) 리미트 = 런처 한계 ∩ 하드웨어 클램프 (J1 -220~90°, ±315° 아님). 이미 밖이면 안쪽으로만
+  2c. 하드웨어 클램프 표가 ros2_control xacro 의 min/max 와 같다 (xacro 가 바뀌면 여기서 걸림)
   3. IK 해가 몇 mm 이동에 관절을 10° 넘게 돌리면(자세 뒤집힘) 거부, 2π 감김은 가까운 쪽으로
   4. 속도 상한: 노즐 10 mm 가 25 mm/s 로 가던 문제(관절 속도만 막음) 재발 방지
 """
@@ -14,7 +16,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from my_robot_operator_tools.launcher_gui import (  # noqa: E402
-    JOINT_LIMITS_DEG, NUDGE_CART_SPEED_MM_S, NUDGE_IK_JOINT_SPEED_DEG_S, NUDGE_JOINT_SPEED_DEG_S,
+    HW_CLAMP_DEG, JOINT_LIMITS_DEG, MOTION_LIMITS_DEG, NUDGE_CART_SPEED_MM_S,
+    NUDGE_IK_JOINT_SPEED_DEG_S, NUDGE_JOINT_SPEED_DEG_S, effective_limits,
     nudge_check_ik_target, nudge_direction, nudge_duration, nudge_joint_target)
 
 OK = FAIL = 0
@@ -75,6 +78,96 @@ t, err = nudge_joint_target(cur, 6, 1.0)
 check("없는 관절 거부", t is None)
 check("리미트 표 6개", len(JOINT_LIMITS_DEG) == 6)
 
+print("2b. 실제로 보낼 수 있는 범위 (런처 한계 ∩ 하드웨어 클램프)")
+check("교집합 계산", effective_limits([(-10, 10), (0, 5)], [(-5, 20), (-1, 3)]) == [(-5, 10), (0, 3)])
+check("J1 = -220° ~ 90° (JOINT_LIMITS_DEG 의 ±315° 아님)", MOTION_LIMITS_DEG[0] == (-220.0, 90.0),
+      str(MOTION_LIMITS_DEG[0]))
+check("J4 = ±90° (런처 쪽이 하드웨어 ±95° 보다 좁음)", MOTION_LIMITS_DEG[3] == (-90.0, 90.0))
+check("전 관절이 하드웨어 클램프 안",
+      all(h[0] <= m[0] and m[1] <= h[1] for m, h in zip(MOTION_LIMITS_DEG, HW_CLAMP_DEG)))
+check("전 관절이 런처 한계 안",
+      all(j[0] <= m[0] and m[1] <= j[1] for m, j in zip(MOTION_LIMITS_DEG, JOINT_LIMITS_DEG)))
+z = [0.0] * 6
+j1 = list(z); j1[0] = math.radians(89.0)
+t, err = nudge_joint_target(j1, 0, +2.0)
+check("J1 89° 에서 +2° 거부 (하드웨어가 90° 에서 자름)", t is None and "J1" in (err or ""), err or "")
+j1[0] = math.radians(88.0)
+t, err = nudge_joint_target(j1, 0, +2.0)
+check("J1 88° 에서 +2° = 정확히 90° 는 허용", err is None)
+import struct  # noqa: E402
+f32_89 = struct.unpack("f", struct.pack("f", 890 * 0.1))[0]      # 하드웨어가 주는 89.0° (float32)
+j1[0] = f32_89 * math.pi / 180.0
+t, err = nudge_joint_target(j1, 0, +1.0)
+check("하드웨어식 89.0° (float32) 에서 +1° 허용 (허용오차)", err is None, f"{math.degrees(j1[0]):.7f}°, {err}")
+j1[0] = math.radians(90.02)
+t, err = nudge_joint_target(j1, 0, +1.0)
+check("허용오차보다 더 밖(90.02°)에서 +1° 거부", t is None)
+t, err = nudge_joint_target(j1, 0, -1.0)
+check("90.02° 에서 -1° 허용 (안쪽)", err is None)
+j1[0] = math.radians(-219.0)
+t, err = nudge_joint_target(j1, 0, -2.0)
+check("J1 -219° 에서 -2° 거부", t is None)
+t, err = nudge_joint_target(j1, 0, +5.0)
+check("J1 -219° 에서 +5° 허용", err is None)
+j4 = list(z); j4[3] = math.radians(92.0)      # 손으로 92° 에 둔 경우 (하드웨어 ±95° 안, 런처 ±90° 밖)
+t, err = nudge_joint_target(j4, 3, -1.0)
+check("범위 밖(92°)에서 안쪽 -1° 는 허용", err is None and abs(math.degrees(t[3]) - 91.0) < 1e-9, err or "")
+t, err = nudge_joint_target(j4, 3, +1.0)
+check("범위 밖에서 바깥쪽 +1° 는 거부", t is None)
+t, err = nudge_joint_target(j4, 3, -5.0)
+check("범위 밖에서 안으로 들어오는 -5° 허용 (87°)", err is None)
+j4[3] = math.radians(-92.0)
+t, err = nudge_joint_target(j4, 3, +2.0)
+check("음수 쪽 밖에서도 안쪽은 허용", err is None)
+t, err = nudge_joint_target(j4, 3, -0.5)
+check("음수 쪽 밖에서 바깥쪽 거부", t is None)
+t, err = nudge_joint_target(j4, 3, 0.0)
+check("0° (제자리) 는 밖이면 거부 (안쪽도 바깥쪽도 아님)", t is None)
+
+print("2c. 하드웨어 클램프 표 = ros2_control xacro (있을 때만)")
+XACRO = os.path.expanduser("~/cubemars_ros2_control/description/ros2_control/ros2_control_my_robot.xacro")
+if os.path.exists(XACRO):
+    import ast
+    import re
+
+    def _ev(expr):
+        """xacro 의 ${-11.0 * pi / 9.0} 같은 식만 계산 (숫자, pi, + - * /)."""
+        def walk(n):
+            if isinstance(n, ast.Expression):
+                return walk(n.body)
+            if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+                return float(n.value)
+            if isinstance(n, ast.Name) and n.id == "pi":
+                return math.pi
+            if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.USub):
+                return -walk(n.operand)
+            if isinstance(n, ast.BinOp):
+                a, b = walk(n.left), walk(n.right)
+                if isinstance(n.op, ast.Add):
+                    return a + b
+                if isinstance(n.op, ast.Sub):
+                    return a - b
+                if isinstance(n.op, ast.Mult):
+                    return a * b
+                if isinstance(n.op, ast.Div):
+                    return a / b
+            raise ValueError(f"모르는 식: {expr}")
+        return walk(ast.parse(expr, mode="eval"))
+
+    text = open(XACRO, encoding="utf-8").read()
+    found = []
+    for i in range(1, 7):
+        m = re.search(rf'<joint name="link{i}_1_joint">(.*?)</joint>', text, re.S)
+        mn = m and re.search(r'<param name="min">\$\{(.*?)\}</param>', m.group(1))
+        mx = m and re.search(r'<param name="max">\$\{(.*?)\}</param>', m.group(1))
+        found.append((math.degrees(_ev(mn.group(1))), math.degrees(_ev(mx.group(1)))) if mn and mx else None)
+    same = all(f is not None and abs(f[0] - h[0]) < 0.01 and abs(f[1] - h[1]) < 0.01
+               for f, h in zip(found, HW_CLAMP_DEG))
+    check("HW_CLAMP_DEG == xacro min/max (6관절)", same,
+          str([tuple(round(v, 1) for v in f) if f else None for f in found]))
+else:
+    print("  [건너뜀] xacro 없음")
+
 print("3. IK 해 검사")
 ik = [c + math.radians(1.5) for c in cur]
 t, err = nudge_check_ik_target(cur, ik)
@@ -92,6 +185,10 @@ c2 = list(cur); c2[2] = math.radians(-19.5)
 ik = list(c2); ik[2] = math.radians(-21.0)
 t, err = nudge_check_ik_target(c2, ik)
 check("IK 해가 J3 리미트 밖이면 거부", t is None and "J3" in err, err or "")
+c1 = [0.0] * 6; c1[0] = math.radians(89.0)
+ik = list(c1); ik[0] = math.radians(91.0)
+t, err = nudge_check_ik_target(c1, ik)
+check("노즐 이동 IK 해가 J1 90° 를 넘으면 거부", t is None and "J1" in (err or ""), err or "")
 
 print("4. 속도 상한")
 check("관절 1° = 최소 0.4초", abs(nudge_duration(1.0, NUDGE_JOINT_SPEED_DEG_S) - 0.4) < 1e-9)

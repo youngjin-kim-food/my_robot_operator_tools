@@ -540,8 +540,8 @@ COMMANDS = [
     },
     {
         "label": "Joint Jog",
-        "description": "툭툭 이동: 버튼 한 번에 노즐 1~10mm / 관절 1~5° 바로 이동.\n"
-                       "Joint·TCP 탭: 예전 방식(목표 지정).",
+        "description": "툭툭 관절: 버튼 한 번에 관절 하나를 1~5° 바로 돌림 (창을 열면 이 탭).\n"
+                       "툭툭 노즐: 노즐 1~10mm.  Joint·TCP 탭: 예전 방식(목표 지정).",
         "title": "Joint Jog",
         "command": "__jog__",
     },
@@ -929,6 +929,18 @@ def hw_clamp_violation(positions_rad, limits_deg=HW_CLAMP_DEG, tol_deg=HW_CLAMP_
 def clamp_to_hw(positions_rad, limits_deg=HW_CLAMP_DEG):
     return [min(max(q, math.radians(lo)), math.radians(hi))
             for q, (lo, hi) in zip(positions_rad, limits_deg)]
+
+
+def effective_limits(*tables):
+    """관절마다 가장 좁은 범위 [(lo, hi)] (여러 한계표의 교집합)."""
+    return [(max(t[i][0] for t in tables), min(t[i][1] for t in tables))
+            for i in range(len(tables[0]))]
+
+
+# 조그(툭툭·Joint·TCP 탭)가 보내도 되는 범위 = 런처 한계 ∩ 하드웨어 클램프. JOINT_LIMITS_DEG 만 보면
+# J1 을 90° 넘게 보내고 하드웨어가 90° 에서 잘라, 팔은 한계에서 서고 goal 은 '중단됨' 으로 끝난다
+# (2026-10-16).
+MOTION_LIMITS_DEG = effective_limits(JOINT_LIMITS_DEG, HW_CLAMP_DEG)
 
 
 def uptime_banner(hours, certainty="known"):
@@ -2263,6 +2275,9 @@ NUDGE_JOINT_SPEED_DEG_S = 5.0
 NUDGE_IK_JOINT_SPEED_DEG_S = 10.0
 NUDGE_CART_SPEED_MM_S = 10.0
 NUDGE_MIN_DURATION_S = 0.4
+# 한계 비교 허용오차. 하드웨어 각도는 float32 라 89.0° 가 89.0000002° 로 와서, 1° 를 누르면
+# "90.0° 밖" 으로 거부됐다 (리뷰 10-16). 이만큼 넘는 목표는 하드웨어가 어차피 한계에서 자른다.
+NUDGE_LIMIT_TOL_DEG = 0.01
 
 
 def nudge_duration(max_joint_delta_deg, joint_speed_deg_s, move_mm=0.0,
@@ -2303,13 +2318,20 @@ def nudge_direction(tcp_xyz, kind, flip_lr=False):
 
 
 def nudge_joint_target(current_rad, index, step_deg, limits_deg=None):
-    """관절 하나만 step_deg 만큼. (목표 rad 리스트, None) 또는 (None, 이유)."""
-    limits_deg = limits_deg or JOINT_LIMITS_DEG
+    """관절 하나만 step_deg 만큼. (목표 rad 리스트, None) 또는 (None, 이유).
+
+    이미 범위 밖에 있는 관절(손으로 J4 를 92° 에 둔 경우 등)은 안쪽으로 가는 것만 허용한다.
+    """
+    limits_deg = limits_deg or MOTION_LIMITS_DEG
     if index < 0 or index >= len(current_rad):
         return None, f"J{index + 1} 없음"
     lo, hi = limits_deg[index]
-    new_deg = math.degrees(current_rad[index]) + float(step_deg)
-    if new_deg < lo or new_deg > hi:
+    cur_deg = math.degrees(current_rad[index])
+    new_deg = cur_deg + float(step_deg)
+    tol = NUDGE_LIMIT_TOL_DEG
+    outside = new_deg < lo - tol or new_deg > hi + tol
+    inward = (hi < new_deg < cur_deg) or (cur_deg < new_deg < lo)
+    if outside and not inward:
         return None, f"J{index + 1} 리미트({lo:.0f}° ~ {hi:.0f}°) 밖: {new_deg:.1f}°"
     target = list(current_rad)
     target[index] = math.radians(new_deg)
@@ -2319,18 +2341,18 @@ def nudge_joint_target(current_rad, index, step_deg, limits_deg=None):
 def nudge_check_ik_target(current_rad, ik_rad, limits_deg=None,
                           max_jump_deg=NUDGE_MAX_JOINT_JUMP_DEG):
     """IK 해를 현재 자세에 가장 가까운 각도로 맞추고 검사. (목표, None) 또는 (None, 이유)."""
-    limits_deg = limits_deg or JOINT_LIMITS_DEG
+    limits_deg = limits_deg or MOTION_LIMITS_DEG
     target = []
     for i, (cur, raw) in enumerate(zip(current_rad, ik_rad)):
         nearest = cur + ((raw - cur + math.pi) % (2.0 * math.pi) - math.pi)
         deg = math.degrees(nearest)
         lo, hi = limits_deg[i]
         if deg < lo - 0.1 or deg > hi + 0.1:
-            return None, f"J{i + 1} 리미트 밖: {deg:.1f}°"
+            return None, f"J{i + 1} 리미트({lo:.0f}° ~ {hi:.0f}°) 밖: {deg:.1f}°"
         jump = abs(math.degrees(nearest - cur))
         if jump > max_jump_deg:
-            return None, (f"J{i + 1} 이 {jump:.0f}° 나 돌아야 함 (자세가 뒤집히는 해) — "
-                          f"거부. 관절 버튼으로 자세를 바꾸고 다시")
+            return None, (f"J{i + 1} 이 {jump:.0f}° 나 돌아야 함 (자세가 뒤집히는 해): "
+                          f"거부. [툭툭 관절] 탭으로 자세를 바꾸고 다시")
         target.append(nearest)
     return target, None
 
@@ -2387,7 +2409,7 @@ class JointJogWindow:
         # 슬라이더가 0° 에서 시작하면 [목표로 이동] 한 번에 전 관절이 0° 로 간다 -> 열 때 동기화
         if self.launcher.joint_state_ready():
             self._sync()
-            self.status_var.set("준비됨 — 툭툭 이동 버튼은 누르면 바로 움직입니다")
+            self.status_var.set("준비됨: 툭툭 탭 버튼은 누르면 바로 움직입니다")
         self._nudge_tick()
 
     def _build_ui(self):
@@ -2400,13 +2422,16 @@ class JointJogWindow:
         notebook = ttk.Notebook(frame)
         notebook.pack(fill="both", expand=True, pady=(10, 0))
 
+        nudge_joint_tab = tk.Frame(notebook, bg=BG_DARK, padx=4, pady=6)
         nudge_tab = tk.Frame(notebook, bg=BG_DARK, padx=4, pady=6)
         joint_tab = tk.Frame(notebook, bg=BG_DARK, padx=4, pady=6)
         tcp_tab = tk.Frame(notebook, bg=BG_DARK, padx=4, pady=6)
-        notebook.add(nudge_tab, text="툭툭 이동")
+        notebook.add(nudge_joint_tab, text="툭툭 관절")
+        notebook.add(nudge_tab, text="툭툭 노즐")
         notebook.add(joint_tab, text="Joint (목표 지정)")
         notebook.add(tcp_tab, text="TCP")
 
+        self._build_nudge_joint_tab(nudge_joint_tab)
         self._build_nudge_tab(nudge_tab)
         self._build_joint_tab(joint_tab)
         self._build_tcp_tab(tcp_tab)
@@ -2414,19 +2439,72 @@ class JointJogWindow:
         tk.Label(frame, textvariable=self.status_var, fg=TEXT_DIM, bg=BG_DARK,
                  font=("Sans", 9)).pack(anchor="w", pady=(10, 0))
 
-    # ── 툭툭 이동 탭 ──────────────────────────────────────────
+    # ── 툭툭 관절 탭 (창을 열면 이 탭) ─────────────────────────
+    def _build_nudge_joint_tab(self, frame):
+        tk.Label(frame, text="한 번 누르면 그 관절만 바로 조금 돌아갑니다 (초당 5°). "
+                             "움직이는 동안 누른 버튼은 무시됩니다.",
+                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 9)).pack(anchor="w", pady=(6, 6))
+
+        st = tk.Frame(frame, bg=BG_DARK)
+        st.pack(anchor="w", pady=(0, 10))
+        tk.Label(st, text="한 번에", fg=TEXT, bg=BG_DARK,
+                 font=("Sans", 12, "bold")).pack(side="left", padx=(0, 8))
+        for v in (1.0, 2.0, 5.0):
+            tk.Radiobutton(st, text=f"{v:g}°", variable=self.nudge_deg_var, value=v,
+                           indicatoron=0, width=4, font=("Sans", 12, "bold"),
+                           bg=BTN_BG, fg=TEXT, selectcolor="#14453a",
+                           activebackground=BTN_HOVER, activeforeground=MINT,
+                           bd=0, relief="flat", highlightthickness=1, highlightbackground=BORDER,
+                           padx=8, pady=4, cursor="hand2").pack(side="left", padx=3)
+
+        pb = tk.Frame(frame, bg=BORDER)
+        pb.pack(anchor="w")
+        panel = tk.Frame(pb, bg=BG_PANEL, padx=16, pady=10)
+        panel.pack(fill="both", expand=True, padx=1, pady=1)
+        big = ("Sans", 14, "bold")
+        self._nudge_joint_labels = []
+        self._nudge_joint_buttons = []
+        for i, (lo, hi) in enumerate(MOTION_LIMITS_DEG):
+            tk.Label(panel, text=f"J{i+1}", font=("Monospace", 13, "bold"),
+                     fg=MINT, bg=BG_PANEL).grid(row=i, column=0, padx=(0, 12), pady=3)
+            minus = _btn(panel, "−", lambda i=i: self._nudge_joint(i, -1), width=5, font=big)
+            minus.grid(row=i, column=1, pady=3)
+            lbl = tk.Label(panel, text="--", width=9, anchor="e", fg=TEXT, bg=BG_PANEL,
+                           font=("Monospace", 14))
+            lbl.grid(row=i, column=2, padx=10)
+            plus = _btn(panel, "+", lambda i=i: self._nudge_joint(i, +1), width=5, font=big)
+            plus.grid(row=i, column=3, pady=3)
+            tk.Label(panel, text=f"{lo:.0f}° ~ {hi:.0f}°", fg=TEXT_DIM, bg=BG_PANEL,
+                     font=("Sans", 9)).grid(row=i, column=4, padx=(14, 0), sticky="w")
+            self._nudge_joint_labels.append(lbl)
+            self._nudge_joint_buttons.append((minus, plus))
+            self._nudge_buttons.extend((minus, plus))
+
+        # 버튼 글자에 고른 각도를 보인다 (−2° / +2°): 누르면 얼마나 도는지 바로 보이게
+        def _relabel(*_):
+            try:
+                step = float(self.nudge_deg_var.get())
+                for minus, plus in self._nudge_joint_buttons:
+                    minus.config(text=f"−{step:g}°")
+                    plus.config(text=f"+{step:g}°")
+            except (tk.TclError, ValueError):
+                pass
+        self._deg_trace = self.nudge_deg_var.trace_add("write", _relabel)
+        frame.bind("<Destroy>", lambda e: self._drop_deg_trace(), add="+")
+        _relabel()
+
+        self._add_nudge_stop(frame)
+
+    # ── 툭툭 노즐 탭 ──────────────────────────────────────────
     def _build_nudge_tab(self, frame):
-        tk.Label(frame, text="누르면 바로 조금씩 움직입니다. 움직이는 동안은 다음 버튼이 무시됩니다.",
+        tk.Label(frame, text="누르면 바로 조금씩 움직입니다. 움직이는 동안은 다음 버튼이 무시됩니다. "
+                             "노즐 이동은 MoveIt 이 켜져 있어야 합니다.",
                  fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 9)).pack(anchor="w", pady=(6, 2))
         tk.Label(frame, textvariable=self.nudge_pos_var, fg=TEXT, bg=BG_DARK,
                  font=("Monospace", 10)).pack(anchor="w", pady=(0, 6))
 
-        body = tk.Frame(frame, bg=BG_DARK)
-        body.pack(fill="x")
-
-        # 왼쪽: 노즐 이동 (자세 유지)
-        lb = tk.Frame(body, bg=BORDER)
-        lb.pack(side="left", fill="y", padx=(0, 10))
+        lb = tk.Frame(frame, bg=BORDER)
+        lb.pack(anchor="w")
         left = tk.Frame(lb, bg=BG_PANEL, padx=12, pady=10)
         left.pack(fill="both", expand=True, padx=1, pady=1)
         tk.Label(left, text="노즐 이동 (노즐 방향은 그대로)", fg=MINT, bg=BG_PANEL,
@@ -2458,42 +2536,29 @@ class JointJogWindow:
         tk.Label(left, text="멀리/가까이 = 로봇 기둥에서 노즐 쪽으로 / 기둥 쪽으로 (수평)",
                  fg=TEXT_DIM, bg=BG_PANEL, font=("Sans", 8)).pack(anchor="w", pady=(4, 0))
 
-        # 오른쪽: 관절 하나씩
-        rb = tk.Frame(body, bg=BORDER)
-        rb.pack(side="left", fill="y")
-        right = tk.Frame(rb, bg=BG_PANEL, padx=12, pady=10)
-        right.pack(fill="both", expand=True, padx=1, pady=1)
-        tk.Label(right, text="관절 하나씩", fg=MINT, bg=BG_PANEL,
-                 font=("Sans", 10, "bold")).pack(anchor="w")
-        st2 = tk.Frame(right, bg=BG_PANEL)
-        st2.pack(anchor="w", pady=(6, 8))
-        for v in (1.0, 2.0, 5.0):
-            ttk.Radiobutton(st2, text=f"{v:g}°", variable=self.nudge_deg_var, value=v).pack(side="left", padx=3)
-        self._nudge_joint_labels = []
-        for i in range(6):
-            row = tk.Frame(right, bg=BG_PANEL)
-            row.pack(anchor="w", pady=2)
-            tk.Label(row, text=f"J{i+1}", width=3, font=("Monospace", 10, "bold"),
-                     fg=MINT, bg=BG_PANEL).pack(side="left")
-            b = _btn(row, " − ", lambda i=i: self._nudge_joint(i, -1), font=("Sans", 10, "bold"))
-            b.pack(side="left", padx=(4, 2))
-            self._nudge_buttons.append(b)
-            lbl = tk.Label(row, text="   --  ", width=8, anchor="e", fg=TEXT, bg=BG_PANEL,
-                           font=("Monospace", 10))
-            lbl.pack(side="left")
-            self._nudge_joint_labels.append(lbl)
-            b = _btn(row, " + ", lambda i=i: self._nudge_joint(i, +1), font=("Sans", 10, "bold"))
-            b.pack(side="left", padx=(2, 0))
-            self._nudge_buttons.append(b)
+        self._add_nudge_stop(frame)
 
+    def _drop_deg_trace(self):
+        """_relabel trace 해제. trace 가 self 를 붙잡고 있어서 안 지우면 닫힌 창이 메모리에 남는다."""
+        tid = getattr(self, "_deg_trace", None)
+        if tid is None:
+            return
+        self._deg_trace = None
+        try:
+            self.nudge_deg_var.trace_remove("write", tid)
+        except (tk.TclError, ValueError):
+            pass
+
+    def _add_nudge_stop(self, frame):
         stop = tk.Button(frame, text="■  정지", command=self._nudge_stop,
                          bg=STOP_BG, fg="#f87171", activebackground=STOP_HOVER,
                          activeforeground="#fca5a5", font=("Sans", 12, "bold"),
                          bd=0, relief="flat", cursor="hand2", padx=18, pady=6)
         stop.pack(anchor="w", pady=(12, 0))
+        return stop
 
     def _nudge_tick(self):
-        """0.5초마다 노즐 위치·관절 각도 표시 (TF 라 MoveIt 없어도 됨)."""
+        """0.25초마다 노즐 위치·관절 각도 표시 (TF 라 MoveIt 없어도 됨)."""
         try:
             if not self.win.winfo_exists():
                 return
@@ -2510,7 +2575,7 @@ class JointJogWindow:
         if self.launcher.joint_state_ready() and len(cur) == 6:
             for lbl, rad in zip(self._nudge_joint_labels, cur):
                 lbl.config(text=f"{math.degrees(rad):7.1f}°")
-        self.win.after(500, self._nudge_tick)
+        self.win.after(250, self._nudge_tick)
 
     def _nudge_ready(self, need_moveit):
         # 결과 콜백이 끝내 안 오면(컨트롤러가 죽는 등) 버튼이 영영 잠기므로 20초 지나면 푼다
@@ -2524,7 +2589,7 @@ class JointJogWindow:
             self.status_var.set("JTC Action 서버 준비 안됨 — Robot Launch 확인")
             return False
         if need_moveit and not self.launcher.ik_client.service_is_ready():
-            self.status_var.set("노즐 이동은 MoveIt 필요 — [MoveIt Launch] 먼저 (관절 버튼은 없어도 됨)")
+            self.status_var.set("노즐 이동은 MoveIt 필요: [MoveIt Launch] 먼저 ([툭툭 관절] 탭은 없어도 됨)")
             return False
         return True
 
@@ -2667,7 +2732,7 @@ class JointJogWindow:
         tk.Label(panel, text="목표 위치 (도)", fg=MINT, bg=BG_PANEL,
                  font=("Sans", 9, "bold")).pack(anchor="w", pady=(0, 6))
 
-        for i, (lo, hi) in enumerate(JOINT_LIMITS_DEG):
+        for i, (lo, hi) in enumerate(MOTION_LIMITS_DEG):
             var = tk.DoubleVar(value=0.0)
             self.slider_vars.append(var)
             row = tk.Frame(panel, bg=BG_PANEL)
@@ -2743,7 +2808,7 @@ class JointJogWindow:
         self.value_labels[i].config(text=f"{value:7.1f}°")
 
     def _step(self, i, direction):
-        lo, hi = JOINT_LIMITS_DEG[i]
+        lo, hi = MOTION_LIMITS_DEG[i]
         nv = max(lo, min(hi, self.slider_vars[i].get() + self.step_var.get() * direction))
         self.slider_vars[i].set(nv)
         self.value_labels[i].config(text=f"{nv:7.1f}°")
@@ -2964,7 +3029,7 @@ class JointJogWindow:
             raw = float(pos_by_name[name])
             cur = current[i]
             nearest = cur + ((raw - cur + math.pi) % (2.0 * math.pi) - math.pi)
-            lo, hi = JOINT_LIMITS_DEG[i]
+            lo, hi = MOTION_LIMITS_DEG[i]
             deg = math.degrees(nearest)
             if deg < lo - 0.1 or deg > hi + 0.1:
                 self.status_var.set(f"IK 결과가 J{i+1} limit 초과: {deg:.1f}°")
@@ -2996,6 +3061,7 @@ class JointJogWindow:
         t.velocity = 0.0; t.acceleration = 0.0; return t
 
     def _on_close(self):
+        self._drop_deg_trace()
         self.win.destroy()
 
 
