@@ -13,6 +13,7 @@ import sys
 import time
 import tkinter as tk
 from tkinter import messagebox, ttk
+import tkinter.font as tkfont
 import yaml
 
 import rclpy
@@ -78,25 +79,188 @@ def active_bed_name():
         return None, ""
 REPORT_ARCHIVER = os.path.join(HOME, "experiment_records", "archive_run_outputs.sh")
 
-# ── Dark industrial theme ──
-BG_DARK = "#0b0f0e"
-BG_PANEL = "#111816"
-BG_CARD = "#16211e"
-BORDER = "#263a34"
-TEXT = "#e5f5ef"
-TEXT_DIM = "#8aa39a"
-MINT = "#8ff0bd"
-GREEN = "#34d399"
-RED = "#ef4444"
-AMBER = "#f59e0b"
+# ── Lavender 테마 (2026-10-16, 사용자 디자인 시스템 "Lavender Research Presentation") ──
+# 흰 바탕 + 연보라 카드 + Pretendard. 색은 뜻으로만 쓴다: 초록 = 켜짐·정상, 회색 = 꺼짐(문제 아님),
+# 주황 = 주의, 코랄 = 문제·정지. 보라는 구조(단계 띠, 선택)와 아주 적은 강조에만.
+# 옛 이름(BG_DARK, MINT ...)은 다른 창들이 그대로 쓰므로 이름은 두고 값만 바꿨다.
+WHITE = "#FFFFFF"
+LAVENDER_50 = "#F3EFF8"     # 주요 묶음 바탕 (단계 띠, 펠티어 묶음)
+LAVENDER_100 = "#E8E2F3"
+LAVENDER_200 = "#D7CAE9"
+LAVENDER_300 = "#C2B1DF"
+CARD_FILL = "#F4F2F7"       # 기본 카드
+PURPLE_600 = "#9558B2"
+PURPLE_800 = "#69328A"
+GRAY_050 = "#F7F7F8"
+GRAY_100 = "#EEEEF1"
+GRAY_300 = "#D5D7DB"
+GRAY_500 = "#9AA0A8"
+GRAY_700 = "#4A515A"
+INK = "#171717"
+
+BG_DARK = WHITE             # 창 바탕
+BG_PANEL = GRAY_050         # 패널 안
+BG_CARD = CARD_FILL
+BORDER = GRAY_300
+TEXT = INK
+TEXT_DIM = GRAY_700
+MINT = PURPLE_600           # 옛 민트 강조 자리 (제목·값)
+GREEN = "#43B66F"           # 점·채움용
+GREEN_TEXT = "#237A4B"      # 글자용 (흰 바탕 5.3:1)
+RED = "#EB5548"             # 코랄
+RED_DARK = "#D23F33"
+AMBER = "#EF9231"           # 채움·점
+AMBER_TEXT = "#9A3412"      # 글자용 (회색 버튼 위 6.3:1)
+OFF_GRAY = GRAY_500         # 꺼짐 (빨강 아님) — 장식용, 글자에는 OFF_TEXT
+OFF_TEXT = GRAY_700         # 꺼짐 글자 (카드 위 7:1)
+OFF_DOT = "#7A818A"         # 꺼짐 점 (카드 위 3.5:1)
+RED_TEXT = "#B83226"        # 작은 빨강 글자 (흰·회색 바탕 5:1 이상)
+RED_BANNER = "#B83226"      # 빨강 경보 배너 바탕 (흰 글자 6:1)
+PRIMARY_BG = PURPLE_600     # 단계의 대표 버튼 하나만
+PRIMARY_HOVER = PURPLE_800
 
 # 작업 흐름 버튼 격자의 열 수. 창이 좁으면 2로, 넓으면 4로 올리면 된다.
 GRID_COLUMNS = 3
 
-BTN_BG = "#152420"
-BTN_HOVER = "#1e3a30"
-STOP_BG = "#2a1212"
-STOP_HOVER = "#3f1a1a"
+BTN_BG = GRAY_100
+BTN_HOVER = LAVENDER_100
+BTN_DIS_BG = GRAY_050
+BTN_DIS_FG = "#B4B8BF"
+STOP_BG = "#FCE8E6"
+STOP_HOVER = "#F9D3CF"
+STOP_FG = "#B8382D"
+STOP_FG_HOVER = "#9F2E24"
+STOP_BORDER = "#F2C4BF"
+STOP_DIS_BG = "#FBF3F2"
+STOP_DIS_FG = "#D9A39D"
+
+# ── 글꼴 ── 디자인 시스템은 Pretendard 하나. 없으면 Noto Sans CJK KR, 그것도 없으면 Sans.
+# 실제 고르기는 _resolve_fonts(root) (Tk 창이 생긴 뒤라야 글꼴 목록을 볼 수 있다).
+# 실시간 숫자(관절각·전류·XYZ)만 자리가 흔들리지 않게 고정폭(MONO)을 쓴다.
+FONT = "Sans"
+FONT_MED = None             # Medium 글꼴 이름 (없으면 FONT)
+FONT_SEMI = None            # SemiBold 글꼴 이름 (없으면 FONT bold)
+MONO = "Monospace"
+
+
+def F(size):
+    """본문 글꼴."""
+    return (FONT, size)
+
+
+def FM(size):
+    """소제목·보조 강조 (Medium)."""
+    return (FONT_MED, size) if FONT_MED else (FONT, size)
+
+
+def FB(size):
+    """제목·핵심 수치 (SemiBold, 없으면 bold)."""
+    return (FONT_SEMI, size) if FONT_SEMI else (FONT, size, "bold")
+
+
+def _font_variant(root, fam, base):
+    """fam 이 base 와 같은 글꼴 계열의 다른 굵기로 실제로 풀리면 True.
+
+    fontconfig 는 Pretendard-SemiBold.otf 를 'Pretendard' + 보조 이름 'Pretendard SemiBold' 로 등록하는데,
+    Tk families() 에는 첫 이름만 보여서 목록 검사로는 못 찾는다. 같은 계열로 풀리는지와 폭이 다른지로 본다.
+    """
+    try:
+        f = tkfont.Font(root=root, family=fam, size=24)
+        b = tkfont.Font(root=root, family=base, size=24)
+        if f.actual("family") != b.actual("family"):
+            return False
+        sample = "가나다라 ABCD 1234"
+        return f.measure(sample) != b.measure(sample)
+    except tk.TclError:
+        return False
+
+
+def _resolve_fonts(root):
+    global FONT, FONT_MED, FONT_SEMI
+    try:
+        fams = set(tkfont.families(root))
+    except tk.TclError:
+        return
+    if "Pretendard" in fams:
+        FONT = "Pretendard"
+        FONT_MED = "Pretendard Medium" if _font_variant(root, "Pretendard Medium", FONT) else None
+        FONT_SEMI = "Pretendard SemiBold" if _font_variant(root, "Pretendard SemiBold", FONT) else None
+    elif "Noto Sans CJK KR" in fams:
+        FONT = "Noto Sans CJK KR"
+        FONT_MED = "Noto Sans CJK KR Medium" if "Noto Sans CJK KR Medium" in fams else None
+        FONT_SEMI = None
+    else:
+        return
+    # ttk 위젯·메시지 상자처럼 글꼴을 따로 안 준 곳도 같은 글꼴로
+    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont",
+                 "TkCaptionFont", "TkTooltipFont", "TkIconFont"):
+        try:
+            tkfont.nametofont(name, root).configure(family=FONT)
+        except (tk.TclError, TypeError):
+            pass
+
+
+def _mix(a, b, k):
+    """색 a -> b 사이 k(0~1) 지점."""
+    pa = [int(a[i:i + 2], 16) for i in (1, 3, 5)]
+    pb = [int(b[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#%02x%02x%02x" % tuple(round(x + (y - x) * k) for x, y in zip(pa, pb))
+
+
+GRADIENT_STOPS = [(0.0, LAVENDER_300), (0.35, "#DDD3ED"), (0.70, LAVENDER_50), (1.0, WHITE)]
+
+
+def _gradient_strip(parent, height=6):
+    """창 맨 위 얇은 라벤더 그라데이션 띠 (디자인 시스템의 시그니처, 장식 전용)."""
+    c = tk.Canvas(parent, height=height, bg=WHITE, highlightthickness=0, bd=0)
+    c.pack(fill="x", side="top")
+
+    def redraw(_e=None):
+        c.delete("all")
+        w = max(c.winfo_width(), 1)
+        for x in range(0, w, 4):
+            t = x / w
+            col = GRADIENT_STOPS[-1][1]
+            for (t0, c0), (t1, c1) in zip(GRADIENT_STOPS, GRADIENT_STOPS[1:]):
+                if t0 <= t <= t1:
+                    col = _mix(c0, c1, (t - t0) / (t1 - t0))
+                    break
+            c.create_rectangle(x, 0, x + 4, height, fill=col, outline=col)
+    c.bind("<Configure>", redraw)
+    return c
+
+
+class RoundedCard(tk.Frame):
+    """둥근 모서리 카드. 뒤에 깐 캔버스가 둥근 사각형을 그리고, 내용은 self.body 에 넣는다.
+
+    크기는 보통 프레임처럼 내용(body)이 정한다. 캔버스 안에 창으로 넣는 방식은 처음에 카드가
+    작으면 내용이 보이는 영역 밖이라 Tk 가 크기 계산을 안 해서 카드가 납작하게 굳었다 (10-16 미리보기).
+    """
+
+    def __init__(self, master, fill=CARD_FILL, radius=18, pad=16, bg=None, **kw):
+        if bg is None:
+            try:
+                bg = master.cget("bg")
+            except tk.TclError:
+                bg = WHITE
+        super().__init__(master, bg=bg, **kw)
+        self.fill, self.radius = fill, radius
+        self._cv = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
+        self._cv.place(x=0, y=0, relwidth=1, relheight=1)
+        self.tk.call("lower", self._cv._w)          # Canvas.lower 는 아이템용이라 위젯은 이렇게
+        self.body = tk.Frame(self, bg=fill)
+        self.body.pack(fill="both", expand=True, padx=pad, pady=pad)
+        self._cv.bind("<Configure>", lambda e: self._draw(e.width, e.height))
+
+    def _draw(self, w, h):
+        c = self._cv
+        c.delete("card")
+        r = max(2, min(self.radius, w // 2, h // 2))
+        x1, y1, x2, y2 = 0, 0, w - 1, h - 1
+        pts = [x1 + r, y1, x1 + r, y1, x2 - r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y1 + r,
+               x2, y2 - r, x2, y2 - r, x2, y2, x2 - r, y2, x2 - r, y2, x1 + r, y2, x1 + r, y2,
+               x1, y2, x1, y2 - r, x1, y2 - r, x1, y1 + r, x1, y1 + r, x1, y1]
+        c.create_polygon(pts, smooth=True, fill=self.fill, outline=self.fill, tags="card")
 
 SETUP_LINES = [
     "source /opt/ros/humble/setup.bash",
@@ -854,6 +1018,88 @@ WORKFLOW = [
     {"section": "6. Logging", "items": ["Extruder Launch", "Extruder GUI", "Extruder 키보드", "압출 캘리브레이션", "Logging GUI", "CAN Logging Status"]},
 ]
 
+# ── 대시보드 단계 (2026-10-16 라벤더 개편) ──
+# 예전엔 WORKFLOW 의 버튼 45개를 한 목록에 깔아서 "다음에 뭘 누르나"가 안 보였다. 이제 위쪽 단계 띠에서
+# 단계를 고르면 그 단계 버튼만 카드로 보인다. 버튼은 숨기지 않는다: main = 자주 쓰는 것(크게),
+# more = 그 밖(작게), sub = 펠티어 판 묶음. WORKFLOW 의 버튼을 빠짐없이 한 번씩 담아야 한다
+# (test_dashboard_layout.py). primary = 그 단계의 대표 버튼 하나 (보라색).
+DASH_STEPS = [
+    {"key": "bringup", "title": "로봇 켜기",
+     "desc": "켜는 순간의 팔 자세가 J1·J3·J5·J6 영점이 되므로, 켜기 전에 팔을 영점 자세에 둡니다. "
+             "켠 뒤 90초 안에 J2·J4 를 손으로 스토퍼까지 밀고 [Confirm J2+J4 Stopper] "
+             "(누르면 J2·J4 가 −95° 로 움직임, 90초가 지나면 기동 실패라 다시 Robot Launch). "
+             "Robot Launch 를 할 때마다 베드 교시는 다시 합니다.",
+     "main": ["Robot Launch", "Confirm J2+J4 Stopper", "Home Zero"],
+     "more": ["Robot Launch 50Hz", "Robot Launch 20Hz"]},
+    {"key": "moveit", "title": "MoveIt",
+     "desc": "원 그리기, 경유 자세, 노즐 이동, Run Stacking 처럼 IK 를 쓰는 기능 전에 켭니다. "
+             "관절 툭툭과 Bed Free 는 없어도 됩니다.",
+     "main": ["MoveIt Launch"], "more": []},
+    {"key": "teach", "title": "베드 맞추기",
+     "desc": "Bed Free ON 으로 팔을 풀고, 손으로 노즐을 판 모서리에 대 교시한 뒤 Bed Free OFF. "
+             "아래 교시 버튼은 지금 활성 베드(제목줄)에 저장합니다.",
+     "main": ["Bed Free ON", "Bed Free OFF", "경사 2점 교시", "경사 1점 교시", "중간 위치 교시"],
+     "more": ["Teach Bed 1-Point", "Teach Bed 2-Point", "Teach Bed 4-Point", "Teach Bed (Joints)",
+              "중간 위치 자동", "베드 코너 순회", "Bed Z 검증", "베드 평면 교정", "Bed Z 긋기", "경로 녹화"],
+     "sub": {"title": "펠티어 판",
+             "desc": "펠티어 버튼은 활성 베드와 상관없이 펠티어 설정을 씁니다. 처음이면 [펠티어 교시] → "
+                     "[펠티어 중간 위치]. 원 그리기·Run Stacking 같은 다른 도구를 펠티어로 쓸 때만 "
+                     "교시 뒤 [베드 전환].",
+             "items": ["베드 전환", "펠티어 교시", "펠티어 2점 교시", "펠티어 중간 위치",
+                       "펠티어 원 그리기 (공중)", "펠티어 원 그리기"]}},
+    {"key": "run", "title": "실행",
+     "desc": "항상 공중에서 먼저 확인하고 판에 그립니다 (MoveIt 필요). 압출을 손으로 잡을 땐 [Extruder 키보드].",
+     "main": ["원 그리기 (공중)", "원 그리기", "스탠바이 이동"],
+     "more": ["Extruder 키보드", "Run Stacking", "경로 재생 (공중)", "경로 재생",
+              "STL 궤적(테스트)", "STL 궤적(전체)"]},
+    {"key": "extrude", "title": "압출·기록", "aside": True,
+     "desc": "압출기 제어와 CAN 기록. CAN 기록은 Robot Launch 전에 아래 줄 [CAN 로깅] 을 켜거나, "
+             "실행 전에 Logging GUI 에서 켭니다. 압출 캘리브레이션은 저울로 rate 와 g/min 관계를 잽니다.",
+     "main": ["Extruder GUI", "Extruder Launch"],
+     "more": ["압출 캘리브레이션", "Logging GUI", "CAN Logging Status"]},
+    {"key": "tools", "title": "도구", "aside": True,
+     "desc": "조그(툭툭 관절·노즐)와 J2/J4 정비 (스토퍼 확인은 1단계).",
+     "main": ["Joint Jog"],
+     "more": ["J2+J4 Free", "Set J2+J4 Origin"]},
+]
+DASH_STEP_HINTS = {"bringup": "Robot Launch", "moveit": "IK 기능 전에", "teach": "", "run": "공중 먼저",
+                   "extrude": "압출기", "tools": "조그·J2/J4"}
+# 단계의 대표(보라) 버튼 후보. 지금 누를 수 있을 때만 보라로 칠한다 (_primary_states).
+PRIMARY_LABELS = ("Robot Launch", "Confirm J2+J4 Stopper", "MoveIt Launch", "원 그리기 (공중)",
+                  "Extruder GUI", "Joint Jog")
+# Robot Launch 뒤 하드웨어가 J2/J4 스토퍼 확인을 기다리는 시간 (my_robot.cpp on_activate, 90 s) + 여유
+STOPPER_WAIT_SEC = 95.0
+
+
+def dash_step_labels(step):
+    """한 단계에 들어 있는 버튼 이름 전부 (main, more, sub 순)."""
+    return list(step["main"]) + list(step.get("more", [])) + list(step.get("sub", {}).get("items", []))
+
+
+def recommended_step(robot_ok, moveit_ok, hw="ready", teach_stale=True):
+    """다음에 할 단계 (띠에 '다음' 글자로만 표시한다. 카드를 저절로 바꾸지 않는다).
+
+    hw: 'off' | 'waiting'(스토퍼 확인 대기) | 'stale'(관절 상태 끊김) | 'ready' | 'unknown'(런처를 막 켬)
+    로봇 꺼짐·스토퍼 대기·관절 상태 없음 -> 켜기, MoveIt 꺼짐 -> MoveIt,
+    교시가 이번 Robot Launch 보다 오래됨(모르면 오래된 것으로) -> 베드 맞추기, 아니면 실행.
+    """
+    if not robot_ok or hw in ("waiting", "stale"):
+        return "bringup"
+    if not moveit_ok:
+        return "moveit"
+    return "teach" if teach_stale else "run"
+
+
+def primary_states(robot_ok, moveit_ok, hw, ext_gui_ok):
+    """대표 버튼마다 지금 보라로 칠할지 (= 지금 누를 차례이고 누를 수 있음)."""
+    hw_ok = robot_ok and hw in ("ready", "unknown")
+    return {"Robot Launch": not robot_ok,
+            "Confirm J2+J4 Stopper": robot_ok and hw == "waiting",
+            "MoveIt Launch": hw_ok and not moveit_ok,
+            "원 그리기 (공중)": hw_ok and moveit_ok,
+            "Extruder GUI": not ext_gui_ok,
+            "Joint Jog": hw_ok}
+
 COMMAND_BY_LABEL = {item["label"]: item for item in COMMANDS}
 JOINT_NAME_TO_IDX = {name: i for i, name in enumerate(JOINT_NAMES)}
 PLANNING_GROUP = "arm"
@@ -1064,7 +1310,7 @@ def terminal_command(title, command):
 # 설명을 여기로 내렸다 — 정보는 그대로 있고 평소엔 자리를 안 차지한다.
 
 TOOLTIP_DELAY_MS = 450
-TOOLTIP_BG = "#1b2b26"
+TOOLTIP_BG = WHITE
 
 
 class Tooltip:
@@ -1103,9 +1349,9 @@ class Tooltip:
         self._win.wm_overrideredirect(True)
         self._win.wm_geometry(f"+{x}+{y}")
         self._win.configure(bg=BORDER)
-        tk.Label(self._win, text=self.text, justify="left", anchor="w",
-                 bg=TOOLTIP_BG, fg=TEXT, font=("Sans", 9),
-                 padx=10, pady=7, wraplength=460).pack(padx=1, pady=1)
+        tk.Label(self._win, text=tk_safe_text(self.text), justify="left", anchor="w",
+                 bg=TOOLTIP_BG, fg=TEXT, font=F(10),
+                 padx=12, pady=8, wraplength=460).pack(padx=1, pady=1)
 
     def _hide(self, _event=None):
         self._cancel()
@@ -1119,15 +1365,61 @@ class Tooltip:
 
 # ── Styled tk.Button factory ──
 
-def _btn(parent, text, command, width=None,
-         bg=BTN_BG, fg=TEXT, hover_bg=BTN_HOVER, hover_fg=MINT,
-         font=("Sans", 10), dis_fg="#3d544c", **kw):
-    btn = tk.Button(
-        parent, text=text, command=command, bg=bg, fg=fg,
+class _StyledButton(tk.Button):
+    """꺼지면 바탕색도 바뀌는 버튼.
+
+    tk.Button 에는 disabledbackground 가 없어서, 꺼진 버튼이 글자색만 흐려지고 켜진 것처럼 보였다.
+    state 를 바꾸는 모든 경로(configure, config, btn["state"] = ...)에서 색을 다시 칠한다.
+    """
+
+    def __init__(self, master, normal, hover, disabled, **kw):
+        self._normal, self._hover, self._disabled = normal, hover, disabled   # 각 (bg, fg)
+        super().__init__(master, **kw)
+        self._apply()
+
+    def _apply(self, hover=False):
+        try:
+            if str(super().cget("state")) == "disabled":
+                bg, fg = self._disabled
+                super().configure(bg=bg, disabledforeground=fg)
+            else:
+                bg, fg = self._hover if hover else self._normal
+                super().configure(bg=bg, fg=fg)
+        except tk.TclError:
+            pass
+
+    def configure(self, cnf=None, **kw):
+        r = super().configure(cnf, **kw)
+        if "state" in kw or (isinstance(cnf, dict) and "state" in cnf):
+            self._apply()
+        return r
+
+    config = configure
+
+    def set_colors(self, normal, hover, disabled):
+        self._normal, self._hover, self._disabled = normal, hover, disabled
+        try:
+            super().configure(activebackground=hover[0], activeforeground=hover[1])
+        except tk.TclError:
+            pass
+        self._apply()
+
+
+def _btn(parent, text, command, width=None, bg=None, fg=None, hover_bg=None, hover_fg=None,
+         font=None, dis_fg=None, dis_bg=None, padx=12, pady=6, **kw):
+    bg = bg or BTN_BG
+    fg = fg or TEXT
+    hover_bg = hover_bg or BTN_HOVER
+    hover_fg = hover_fg or PURPLE_800
+    dis_bg = dis_bg or BTN_DIS_BG
+    dis_fg = dis_fg or BTN_DIS_FG
+    btn = _StyledButton(
+        parent, (bg, fg), (hover_bg, hover_fg), (dis_bg, dis_fg),
+        text=text, command=command, bg=bg, fg=fg,
         activebackground=hover_bg, activeforeground=hover_fg,
-        font=font, bd=0, relief="flat", cursor="hand2",
-        highlightthickness=1, highlightbackground=BORDER,
-        disabledforeground=dis_fg, padx=10, pady=5, **kw,
+        font=font or F(10), bd=0, relief="flat", cursor="hand2",
+        highlightthickness=1, highlightbackground=BORDER, highlightcolor=BORDER,
+        disabledforeground=dis_fg, padx=padx, pady=pady, **kw,
     )
     if width:
         btn.configure(width=width)
@@ -1136,22 +1428,34 @@ def _btn(parent, text, command, width=None,
 
 
 def _stop_btn(parent, text, command, width=None):
-    btn = tk.Button(
-        parent, text=text, command=command,
-        bg=STOP_BG, fg="#f87171", activebackground=STOP_HOVER,
-        activeforeground="#fca5a5", font=("Sans", 9, "bold"),
+    btn = _StyledButton(
+        parent, (STOP_BG, STOP_FG), (STOP_HOVER, STOP_FG_HOVER), (STOP_DIS_BG, STOP_DIS_FG),
+        text=text, command=command,
+        bg=STOP_BG, fg=STOP_FG, activebackground=STOP_HOVER,
+        activeforeground=STOP_FG_HOVER, font=FB(9),
         bd=0, relief="flat", cursor="hand2",
-        highlightthickness=1, highlightbackground="#5f2020",
-        # 비활성 색이 배경과 거의 같으면 "■"가 안 보여서 빈 빨간 상자로 보인다.
-        disabledforeground="#6b3535", padx=8, pady=4,
+        highlightthickness=1, highlightbackground=STOP_BORDER, highlightcolor=STOP_BORDER,
+        # 비활성이어도 "■"가 보여야 한다 (안 보이면 빈 상자로 보인다).
+        disabledforeground=STOP_DIS_FG, padx=8, pady=4,
     )
     if width:
         btn.configure(width=width)
-    _hover_bind(btn, STOP_BG, "#f87171", STOP_HOVER, "#fca5a5")
+    _hover_bind(btn, STOP_BG, STOP_FG, STOP_HOVER, STOP_FG_HOVER)
     return btn
 
 
 def _hover_bind(btn, normal_bg, normal_fg, hover_bg, hover_fg):
+    if isinstance(btn, _StyledButton):
+        def s_enter(e):
+            if str(btn.cget("state")) != "disabled":
+                btn._apply(hover=True)
+
+        def s_leave(e):
+            btn._apply(hover=False)
+        btn.bind("<Enter>", s_enter)
+        btn.bind("<Leave>", s_leave)
+        return
+
     def enter(e):
         if str(btn.cget("state")) != "disabled":
             btn.configure(bg=hover_bg, fg=hover_fg)
@@ -1163,22 +1467,30 @@ def _hover_bind(btn, normal_bg, normal_fg, hover_bg, hover_fg):
 
 
 def _setup_ttk_styles(root):
+    _resolve_fonts(root)
     style = ttk.Style(root)
     try:
         style.theme_use("clam")
     except tk.TclError:
         pass
+    style.configure(".", font=F(10))
     style.configure("Vertical.TScrollbar",
-                    background=BG_CARD, bordercolor=BORDER,
-                    arrowcolor=TEXT_DIM, troughcolor=BG_DARK)
-    style.configure("TScale", background=BG_PANEL, troughcolor=BG_CARD)
-    style.configure("TSpinbox", fieldbackground=BG_CARD, foreground=TEXT,
-                    bordercolor=BORDER, arrowcolor=TEXT_DIM)
-    style.configure("TRadiobutton", background=BG_DARK, foreground=TEXT,
-                    focuscolor=BG_DARK, indicatorcolor=BG_CARD)
-    style.map("TRadiobutton",
-              background=[("active", BG_DARK)],
-              indicatorcolor=[("selected", MINT)])
+                    background=GRAY_100, bordercolor=GRAY_100, lightcolor=GRAY_100,
+                    darkcolor=GRAY_100, arrowcolor=GRAY_700, troughcolor=WHITE)
+    style.configure("TScale", background=LAVENDER_200, troughcolor=GRAY_100,
+                    bordercolor=GRAY_300, lightcolor=LAVENDER_200, darkcolor=LAVENDER_200)
+    style.configure("TSpinbox", fieldbackground=WHITE, foreground=TEXT, background=GRAY_100,
+                    bordercolor=BORDER, arrowcolor=GRAY_700)
+    for w in ("TRadiobutton", "TCheckbutton"):
+        style.configure(w, background=BG_DARK, foreground=TEXT, focuscolor=BG_DARK,
+                        indicatorcolor=WHITE, font=F(10))
+        style.map(w, background=[("active", BG_DARK)],
+                  indicatorcolor=[("selected", PURPLE_600)])
+    style.configure("TNotebook", background=BG_DARK, borderwidth=0)
+    style.configure("TNotebook.Tab", background=GRAY_100, foreground=TEXT_DIM,
+                    padding=(14, 6), font=FM(10), bordercolor=GRAY_300)
+    style.map("TNotebook.Tab", background=[("selected", LAVENDER_100)],
+              foreground=[("selected", PURPLE_800)])
 
 
 # ─────────────────────────────────────────────────────────────
@@ -1312,31 +1624,31 @@ class DrawCircleWindow:
         r = tk.Frame(parent, bg=BG_DARK)
         r.pack(fill="x", pady=3)
         tk.Label(r, text=label, width=10, anchor="w",
-                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+                 fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         sb = ttk.Spinbox(r, from_=frm, to=to, increment=inc,
                          textvariable=var, width=8, command=self._refresh)
         sb.pack(side="left", padx=4)
         sb.bind("<KeyRelease>", lambda e: self._refresh())
         tk.Label(r, text=unit, fg=TEXT, bg=BG_DARK,
-                 font=("Sans", 10)).pack(side="left")
+                 font=F(10)).pack(side="left")
         if hint:
             tk.Label(r, text=hint, fg=TEXT_DIM, bg=BG_DARK,
-                     font=("Sans", 8)).pack(side="left", padx=(10, 0))
+                     font=F(8)).pack(side="left", padx=(10, 0))
 
     def _build_ui(self):
         f = tk.Frame(self.win, bg=BG_DARK, padx=18, pady=14)
         f.pack(fill="both", expand=True)
-        tk.Label(f, text="원 그리기", font=("Sans", 14, "bold"),
+        tk.Label(f, text="원 그리기", font=FB(14),
                  fg=TEXT, bg=BG_DARK).pack(anchor="w")
         tk.Label(f, text="교시된 베드 한가운데에 원을 그립니다. 압출은 [Extruder 키보드]로 따로.\n"
                          "층이 2 이상이면 나선으로 올라갑니다 — 이미 나온 비드와 안 부딪힙니다.",
-                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 9),
+                 fg=TEXT_DIM, bg=BG_DARK, font=F(9),
                  justify="left").pack(anchor="w", pady=(4, 10))
 
         srow = tk.Frame(f, bg=BG_DARK)
         srow.pack(fill="x", pady=3)
         tk.Label(srow, text="모양", width=10, anchor="w",
-                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+                 fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         for name, kr in (("circle", "원"), ("square", "사각"), ("triangle", "삼각"),
                          ("hexagon", "육각"), ("star", "별"), ("spiral", "나선")):
             ttk.Radiobutton(srow, text=kr, value=name,
@@ -1345,7 +1657,7 @@ class DrawCircleWindow:
         frow = tk.Frame(f, bg=BG_DARK)
         frow.pack(fill="x", pady=3)
         tk.Label(frow, text="채우기", width=10, anchor="w",
-                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+                 fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         # 동심원은 뺐다 — 링이 닫히는 지점에서 노즐이 그 링의 시작 비드를 정확히
         # 다시 밟는다 (자기겹침 실측 0.000mm). 연속 나선은 그 지점이 아예 없다.
         for name, kr in (("none", "없음(외곽선)"), ("spiral", "나선 채우기")):
@@ -1366,19 +1678,19 @@ class DrawCircleWindow:
         mr = tk.Frame(f, bg=BG_DARK)
         mr.pack(fill="x", pady=3)
         tk.Label(mr, text="재료", width=10, anchor="w",
-                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+                 fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         me = ttk.Entry(mr, textvariable=self.material_var, width=18)
         me.pack(side="left", padx=4)
         me.bind("<KeyRelease>", lambda e: self._refresh())
         tk.Label(mr, text="예 potato_2to8 — info.txt·각도 집계에 들어감 (영문·숫자·_.-)",
-                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 8)).pack(side="left", padx=(10, 0))
+                 fg=TEXT_DIM, bg=BG_DARK, font=F(8)).pack(side="left", padx=(10, 0))
 
         # ── 자동 압출 ──
         tk.Frame(f, bg=BORDER, height=1).pack(fill="x", pady=(10, 6))
         ar = tk.Frame(f, bg=BG_DARK)
         ar.pack(fill="x", pady=2)
         tk.Label(ar, text="자동 압출", width=10, anchor="w",
-                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+                 fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         ttk.Checkbutton(ar, text="경로 시작에 켜고 끝나면 끔",
                         variable=self.autoex_var,
                         command=self._refresh).pack(side="left")
@@ -1388,7 +1700,7 @@ class DrawCircleWindow:
                   "경로 시작 전 미리 압출 — 선 앞부분 비는 것 방지")
         tk.Label(f, text="⚠️ 체크를 끄면 예전처럼 [Extruder 키보드]로 사람이 잡습니다.\n"
                          "   켜면 실패·중단·예외 어느 쪽이든 스크립트가 반드시 끕니다.",
-                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 8),
+                 fg=TEXT_DIM, bg=BG_DARK, font=F(8),
                  justify="left").pack(anchor="w")
 
         # ── Z 보정 (판 전체) ──
@@ -1398,23 +1710,23 @@ class DrawCircleWindow:
         zr = tk.Frame(f, bg=BG_DARK)
         zr.pack(fill="x", pady=2)
         tk.Label(zr, text="Z 보정", width=10, anchor="w",
-                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+                 fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         ttk.Spinbox(zr, from_=-10.0, to=10.0, increment=0.1,
                     textvariable=self.zcorr_var, width=8).pack(side="left", padx=4)
-        tk.Label(zr, text="mm", fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        tk.Label(zr, text="mm", fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         _btn(zr, "저장", self._save_zcorr).pack(side="left", padx=8)
         tk.Label(zr, textvariable=self.zcorr_status_var, fg=TEXT_DIM, bg=BG_DARK,
-                 font=("Sans", 8)).pack(side="left", padx=(8, 0))
+                 font=F(8)).pack(side="left", padx=(8, 0))
         tk.Label(f, text="판 전체를 올리는(+) / 내리는(−) 값. 저장하면 Run Stacking·STL도 같이 따라옵니다.\n"
                          "위의 [시작 높이]는 이번 실행에만 쓰는 띄움이고, 이건 교시 평면 자체의 보정입니다.",
-                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 8),
+                 fg=TEXT_DIM, bg=BG_DARK, font=F(8),
                  justify="left").pack(anchor="w")
 
-        tk.Label(f, textvariable=self.summary_var, fg=GREEN, bg=BG_DARK,
-                 font=("Monospace", 10), justify="left").pack(anchor="w", pady=(12, 4))
+        tk.Label(f, textvariable=self.summary_var, fg=GREEN_TEXT, bg=BG_DARK,
+                 font=F(10), justify="left").pack(anchor="w", pady=(12, 4))
 
         tk.Label(f, text="⚠️ 시작 높이 0 이하면 판에 닿습니다. 처음엔 10으로 모양부터 보세요.",
-                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 8),
+                 fg=TEXT_DIM, bg=BG_DARK, font=F(8),
                  justify="left").pack(anchor="w")
 
         b = tk.Frame(f, bg=BG_DARK)
@@ -1667,38 +1979,38 @@ class ExtruderCalibWindow:
         r = tk.Frame(parent, bg=BG_DARK)
         r.pack(fill="x", pady=2)
         tk.Label(r, text=label, width=10, anchor="w",
-                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+                 fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         sb = ttk.Spinbox(r, from_=frm, to=to, increment=inc,
                          textvariable=var, width=8)
         sb.pack(side="left", padx=4)
-        tk.Label(r, text=unit, fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        tk.Label(r, text=unit, fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         if hint:
             tk.Label(r, text=hint, fg=TEXT_DIM, bg=BG_DARK,
-                     font=("Sans", 8)).pack(side="left", padx=(10, 0))
+                     font=F(8)).pack(side="left", padx=(10, 0))
         return sb
 
     def _build_ui(self):
         f = tk.Frame(self.win, bg=BG_DARK, padx=18, pady=12)
         f.pack(fill="both", expand=True)
 
-        tk.Label(f, text="압출 캘리브레이션", font=("Sans", 14, "bold"),
+        tk.Label(f, text="압출 캘리브레이션", font=FB(14),
                  fg=TEXT, bg=BG_DARK).pack(anchor="w")
         tk.Label(f, text="rate 마다 정해진 양을 압출하고 저울로 재서 g/min 을 구합니다.\n"
                          "보드가 스스로 멈추므로 스톱워치 오차가 없습니다.",
-                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 9),
+                 fg=TEXT_DIM, bg=BG_DARK, font=F(9),
                  justify="left").pack(anchor="w", pady=(4, 8))
 
         # ── 설정 ──
         rr = tk.Frame(f, bg=BG_DARK)
         rr.pack(fill="x", pady=2)
         tk.Label(rr, text="rate 목록", width=10, anchor="w",
-                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+                 fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         self._rates_entry = tk.Entry(rr, textvariable=self.rates_var, width=30,
                                      bg=BG_PANEL, fg=TEXT, insertbackground=TEXT,
-                                     relief="flat", font=("Monospace", 10))
+                                     relief="flat", font=(MONO, 10))
         self._rates_entry.pack(side="left", padx=4)
         tk.Label(rr, text="steps/s, 띄어쓰기로 구분 (2개 이상)",
-                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 8)).pack(side="left", padx=(10, 0))
+                 fg=TEXT_DIM, bg=BG_DARK, font=F(8)).pack(side="left", padx=(10, 0))
 
         self._repeat_sb = self._num_row(f, "반복", self.repeat_var, 1, 10, 1, "회",
                                         "많을수록 σ 가 믿을 만해짐")
@@ -1709,18 +2021,18 @@ class ExtruderCalibWindow:
         dr = tk.Frame(f, bg=BG_DARK)
         dr.pack(fill="x", pady=2)
         tk.Label(dr, text="방향", width=10, anchor="w",
-                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+                 fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         for value, text in ((1, "1 = 압출"), (0, "0 = 역방향")):
             ttk.Radiobutton(dr, text=text, value=value,
                             variable=self.direction_var).pack(side="left", padx=(0, 8))
         # 1 = 미는 방향 (2026-08-05 실측). extruder_params.yaml / extruder_keyboard.py 와 같은 약속.
         tk.Label(dr, text="캘리브레이션은 항상 1. 0으로 재면 재료가 빨려들어가 무게가 안 나온다",
-                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 8)).pack(side="left", padx=(10, 0))
+                 fg=TEXT_DIM, bg=BG_DARK, font=F(8)).pack(side="left", padx=(10, 0))
 
         # ── 진행 ──
         tk.Frame(f, bg=BORDER, height=1).pack(fill="x", pady=10)
-        tk.Label(f, textvariable=self.step_var, fg=GREEN, bg=BG_DARK,
-                 font=("Sans", 11, "bold"), justify="left",
+        tk.Label(f, textvariable=self.step_var, fg=GREEN_TEXT, bg=BG_DARK,
+                 font=FB(11), justify="left",
                  wraplength=700).pack(anchor="w")
 
         b1 = tk.Frame(f, bg=BG_DARK)
@@ -1735,10 +2047,10 @@ class ExtruderCalibWindow:
         wr = tk.Frame(f, bg=BG_DARK)
         wr.pack(fill="x", pady=(8, 0))
         tk.Label(wr, text="무게 [g]", width=10, anchor="w",
-                 fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+                 fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         self._weight_entry = tk.Entry(wr, textvariable=self.weight_var, width=12,
                                       bg=BG_PANEL, fg=TEXT, insertbackground=TEXT,
-                                      relief="flat", font=("Monospace", 11))
+                                      relief="flat", font=(MONO, 11))
         self._weight_entry.pack(side="left", padx=4)
         self._weight_entry.bind("<Return>", lambda e: self._submit_weight())
         self._ok_btn = _btn(wr, "입력", self._submit_weight)
@@ -1746,29 +2058,29 @@ class ExtruderCalibWindow:
         self._skip_btn = _btn(wr, "이 회차 건너뛰기", lambda: self._submit_weight(skip=True))
         self._skip_btn.pack(side="left")
         tk.Label(f, text="⚠️ 용기 무게를 뺀 순수 토출량. 저울에 빈 용기 올리고 영점(tare) 잡으면 편합니다.",
-                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 8)).pack(anchor="w", pady=(2, 0))
+                 fg=TEXT_DIM, bg=BG_DARK, font=F(8)).pack(anchor="w", pady=(2, 0))
 
         # ── 로그 ──
         tk.Frame(f, bg=BORDER, height=1).pack(fill="x", pady=10)
         self._log = tk.Text(f, height=8, bg=BG_PANEL, fg=TEXT, relief="flat",
-                            font=("Monospace", 9), wrap="none")
+                            font=(MONO, 9), wrap="none")
         self._log.pack(fill="both", expand=True)
         self._log.configure(state="disabled")
 
-        tk.Label(f, textvariable=self.result_var, fg=GREEN, bg=BG_DARK,
-                 font=("Monospace", 10), justify="left",
+        tk.Label(f, textvariable=self.result_var, fg=GREEN_TEXT, bg=BG_DARK,
+                 font=(MONO, 10), justify="left",
                  wraplength=700).pack(anchor="w", pady=(8, 0))
 
         # ── 역산 ──
         tk.Frame(f, bg=BORDER, height=1).pack(fill="x", pady=10)
-        tk.Label(f, text="비드 형상 → 필요 rate (역산)", font=("Sans", 11, "bold"),
+        tk.Label(f, text="비드 형상 → 필요 rate (역산)", font=FB(11),
                  fg=TEXT, bg=BG_DARK).pack(anchor="w")
         self._num_row(f, "이동속도", self.speed_var, 0.5, 100.0, 0.5, "mm/s")
         self._num_row(f, "선폭", self.width_var, 0.1, 20.0, 0.1, "mm")
         self._num_row(f, "층 높이", self.lh_var, 0.05, 10.0, 0.05, "mm")
         self._num_row(f, "재료 밀도", self.density_var, 0.05, 10.0, 0.05, "g/cm³")
-        tk.Label(f, textvariable=self.inverse_var, fg=GREEN, bg=BG_DARK,
-                 font=("Monospace", 10), justify="left").pack(anchor="w", pady=(6, 0))
+        tk.Label(f, textvariable=self.inverse_var, fg=GREEN_TEXT, bg=BG_DARK,
+                 font=(MONO, 10), justify="left").pack(anchor="w", pady=(6, 0))
         b2 = tk.Frame(f, bg=BG_DARK)
         b2.pack(fill="x", pady=(8, 0))
         _btn(b2, "역산", self._refresh_inverse).pack(side="left")
@@ -2091,20 +2403,20 @@ class TeachBed2PointWindow:
         frame = tk.Frame(self.win, bg=BG_DARK, padx=18, pady=16)
         frame.pack(fill="both", expand=True)
 
-        tk.Label(frame, text="Teach Bed 2-Point", font=("Sans", 14, "bold"),
+        tk.Label(frame, text="Teach Bed 2-Point", font=FB(14),
                  fg=TEXT, bg=BG_DARK).pack(anchor="w")
         tk.Label(frame,
                  text="우앞·우뒤 두 점을 짚어 세로변을 재고, 가로폭은 아래 값으로 왼쪽에 합성합니다.\n"
                       "로봇을 움직이지 않습니다 — Bed Free로 손으로 옮기고 [저장]을 누르세요.",
-                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 9), justify="left").pack(anchor="w", pady=(4, 10))
+                 fg=TEXT_DIM, bg=BG_DARK, font=F(9), justify="left").pack(anchor="w", pady=(4, 10))
 
         # 폭 / 반전
         ctrl = tk.Frame(frame, bg=BG_DARK)
         ctrl.pack(fill="x", pady=(0, 8))
-        tk.Label(ctrl, text="가로폭:", fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        tk.Label(ctrl, text="가로폭:", fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         ttk.Spinbox(ctrl, from_=5.0, to=300.0, increment=1.0,
                     textvariable=self.width_var, width=7).pack(side="left", padx=4)
-        tk.Label(ctrl, text="mm", fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        tk.Label(ctrl, text="mm", fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         ttk.Checkbutton(ctrl, text="왼쪽 방향 반전",
                         variable=self.flip_var).pack(side="left", padx=(16, 0))
 
@@ -2112,16 +2424,16 @@ class TeachBed2PointWindow:
         off = tk.Frame(frame, bg=BG_DARK)
         off.pack(fill="x", pady=(0, 8))
         tk.Label(off, text="짚은 점 → 실제 면 오프셋:", fg=TEXT, bg=BG_DARK,
-                 font=("Sans", 10)).pack(side="left")
+                 font=F(10)).pack(side="left")
         for label, var in (("가로 u", self.off_u_var),
                            ("세로 v", self.off_v_var),
                            ("높이", self.off_n_var)):
             tk.Label(off, text=f"  {label}", fg=TEXT_DIM, bg=BG_DARK,
-                     font=("Sans", 9)).pack(side="left")
+                     font=F(9)).pack(side="left")
             ttk.Spinbox(off, from_=-200.0, to=200.0, increment=1.0,
                         textvariable=var, width=6).pack(side="left", padx=2)
         tk.Label(off, text="mm  (높이 음수 = 짚은 곳보다 아래)", fg=TEXT_DIM,
-                 bg=BG_DARK, font=("Sans", 9)).pack(side="left", padx=(6, 0))
+                 bg=BG_DARK, font=F(9)).pack(side="left", padx=(6, 0))
 
         # 점 저장
         panel_border = tk.Frame(frame, bg=BORDER)
@@ -2134,24 +2446,24 @@ class TeachBed2PointWindow:
             _btn(row, f"{label} 저장", lambda k=key: self._capture(k),
                  width=10).pack(side="left")
             tk.Label(row, textvariable=self.point_vars[key], fg=TEXT, bg=BG_PANEL,
-                     font=("Monospace", 10), anchor="w").pack(side="left", padx=(10, 0))
+                     font=(MONO, 10), anchor="w").pack(side="left", padx=(10, 0))
 
         act = tk.Frame(frame, bg=BG_DARK)
         act.pack(fill="x", pady=(4, 8))
         _btn(act, "미리보기 (저장 안 함)", lambda: self._run(save=False)).pack(side="left")
         _btn(act, "▶  계산 & 저장", lambda: self._run(save=True),
-             bg="#14453a", fg=MINT, hover_bg="#1a5c4c", hover_fg="#b5f5d3",
-             font=("Sans", 11, "bold")).pack(side="left", padx=(8, 0))
+             bg=PRIMARY_BG, fg=WHITE, hover_bg=PRIMARY_HOVER, hover_fg=WHITE, dis_bg=LAVENDER_100, dis_fg="#B3A3CC",
+             font=FB(11)).pack(side="left", padx=(8, 0))
         _btn(act, "초기화", self._reset).pack(side="right")
 
         self.output = tk.Text(frame, height=14, bg=BG_PANEL, fg=TEXT,
-                              insertbackground=TEXT, font=("Monospace", 9),
+                              insertbackground=TEXT, font=(MONO, 9),
                               relief="flat", highlightthickness=1,
                               highlightbackground=BORDER)
         self.output.pack(fill="both", expand=True)
 
         tk.Label(frame, textvariable=self.status_var, fg=TEXT_DIM, bg=BG_DARK,
-                 font=("Sans", 9)).pack(anchor="w", pady=(8, 0))
+                 font=F(9)).pack(anchor="w", pady=(8, 0))
 
     # ── 동작 ──
     def _log(self, text):
@@ -2416,7 +2728,7 @@ class JointJogWindow:
         frame = tk.Frame(self.win, bg=BG_DARK, padx=18, pady=16)
         frame.pack(fill="both", expand=True)
 
-        tk.Label(frame, text="Jog 수동 조작", font=("Sans", 14, "bold"),
+        tk.Label(frame, text="Jog 수동 조작", font=FB(14),
                  fg=TEXT, bg=BG_DARK).pack(anchor="w")
 
         notebook = ttk.Notebook(frame)
@@ -2437,22 +2749,22 @@ class JointJogWindow:
         self._build_tcp_tab(tcp_tab)
 
         tk.Label(frame, textvariable=self.status_var, fg=TEXT_DIM, bg=BG_DARK,
-                 font=("Sans", 9)).pack(anchor="w", pady=(10, 0))
+                 font=F(9)).pack(anchor="w", pady=(10, 0))
 
     # ── 툭툭 관절 탭 (창을 열면 이 탭) ─────────────────────────
     def _build_nudge_joint_tab(self, frame):
         tk.Label(frame, text="한 번 누르면 그 관절만 바로 조금 돌아갑니다 (초당 5°). "
                              "움직이는 동안 누른 버튼은 무시됩니다.",
-                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 9)).pack(anchor="w", pady=(6, 6))
+                 fg=TEXT_DIM, bg=BG_DARK, font=F(9)).pack(anchor="w", pady=(6, 6))
 
         st = tk.Frame(frame, bg=BG_DARK)
         st.pack(anchor="w", pady=(0, 10))
         tk.Label(st, text="한 번에", fg=TEXT, bg=BG_DARK,
-                 font=("Sans", 12, "bold")).pack(side="left", padx=(0, 8))
+                 font=FB(12)).pack(side="left", padx=(0, 8))
         for v in (1.0, 2.0, 5.0):
             tk.Radiobutton(st, text=f"{v:g}°", variable=self.nudge_deg_var, value=v,
-                           indicatoron=0, width=4, font=("Sans", 12, "bold"),
-                           bg=BTN_BG, fg=TEXT, selectcolor="#14453a",
+                           indicatoron=0, width=4, font=FB(12),
+                           bg=WHITE, fg=TEXT, selectcolor=LAVENDER_200,
                            activebackground=BTN_HOVER, activeforeground=MINT,
                            bd=0, relief="flat", highlightthickness=1, highlightbackground=BORDER,
                            padx=8, pady=4, cursor="hand2").pack(side="left", padx=3)
@@ -2461,21 +2773,21 @@ class JointJogWindow:
         pb.pack(anchor="w")
         panel = tk.Frame(pb, bg=BG_PANEL, padx=16, pady=10)
         panel.pack(fill="both", expand=True, padx=1, pady=1)
-        big = ("Sans", 14, "bold")
+        big = FB(14)
         self._nudge_joint_labels = []
         self._nudge_joint_buttons = []
         for i, (lo, hi) in enumerate(MOTION_LIMITS_DEG):
-            tk.Label(panel, text=f"J{i+1}", font=("Monospace", 13, "bold"),
+            tk.Label(panel, text=f"J{i+1}", font=(MONO, 13, "bold"),
                      fg=MINT, bg=BG_PANEL).grid(row=i, column=0, padx=(0, 12), pady=3)
             minus = _btn(panel, "−", lambda i=i: self._nudge_joint(i, -1), width=5, font=big)
             minus.grid(row=i, column=1, pady=3)
             lbl = tk.Label(panel, text="--", width=9, anchor="e", fg=TEXT, bg=BG_PANEL,
-                           font=("Monospace", 14))
+                           font=(MONO, 14))
             lbl.grid(row=i, column=2, padx=10)
             plus = _btn(panel, "+", lambda i=i: self._nudge_joint(i, +1), width=5, font=big)
             plus.grid(row=i, column=3, pady=3)
             tk.Label(panel, text=f"{lo:.0f}° ~ {hi:.0f}°", fg=TEXT_DIM, bg=BG_PANEL,
-                     font=("Sans", 9)).grid(row=i, column=4, padx=(14, 0), sticky="w")
+                     font=F(9)).grid(row=i, column=4, padx=(14, 0), sticky="w")
             self._nudge_joint_labels.append(lbl)
             self._nudge_joint_buttons.append((minus, plus))
             self._nudge_buttons.extend((minus, plus))
@@ -2499,22 +2811,22 @@ class JointJogWindow:
     def _build_nudge_tab(self, frame):
         tk.Label(frame, text="누르면 바로 조금씩 움직입니다. 움직이는 동안은 다음 버튼이 무시됩니다. "
                              "노즐 이동은 MoveIt 이 켜져 있어야 합니다.",
-                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 9)).pack(anchor="w", pady=(6, 2))
+                 fg=TEXT_DIM, bg=BG_DARK, font=F(9)).pack(anchor="w", pady=(6, 2))
         tk.Label(frame, textvariable=self.nudge_pos_var, fg=TEXT, bg=BG_DARK,
-                 font=("Monospace", 10)).pack(anchor="w", pady=(0, 6))
+                 font=(MONO, 10)).pack(anchor="w", pady=(0, 6))
 
         lb = tk.Frame(frame, bg=BORDER)
         lb.pack(anchor="w")
         left = tk.Frame(lb, bg=BG_PANEL, padx=12, pady=10)
         left.pack(fill="both", expand=True, padx=1, pady=1)
         tk.Label(left, text="노즐 이동 (노즐 방향은 그대로)", fg=MINT, bg=BG_PANEL,
-                 font=("Sans", 10, "bold")).pack(anchor="w")
+                 font=FB(10)).pack(anchor="w")
         st = tk.Frame(left, bg=BG_PANEL)
         st.pack(anchor="w", pady=(6, 8))
         for v in (1.0, 5.0, 10.0):
             ttk.Radiobutton(st, text=f"{v:g} mm", variable=self.nudge_mm_var, value=v).pack(side="left", padx=3)
 
-        big = ("Sans", 12, "bold")
+        big = FB(12)
         grid = tk.Frame(left, bg=BG_PANEL)
         grid.pack(anchor="w")
         cells = (("멀리 ▲", "out", 0, 1), ("◀ 왼쪽", "left", 1, 0), ("오른쪽 ▶", "right", 1, 2),
@@ -2534,7 +2846,7 @@ class JointJogWindow:
                         command=lambda: save_nudge_flip(self.nudge_flip_var.get())
                         ).pack(anchor="w", pady=(10, 0))
         tk.Label(left, text="멀리/가까이 = 로봇 기둥에서 노즐 쪽으로 / 기둥 쪽으로 (수평)",
-                 fg=TEXT_DIM, bg=BG_PANEL, font=("Sans", 8)).pack(anchor="w", pady=(4, 0))
+                 fg=TEXT_DIM, bg=BG_PANEL, font=F(8)).pack(anchor="w", pady=(4, 0))
 
         self._add_nudge_stop(frame)
 
@@ -2551,8 +2863,8 @@ class JointJogWindow:
 
     def _add_nudge_stop(self, frame):
         stop = tk.Button(frame, text="■  정지", command=self._nudge_stop,
-                         bg=STOP_BG, fg="#f87171", activebackground=STOP_HOVER,
-                         activeforeground="#fca5a5", font=("Sans", 12, "bold"),
+                         bg=STOP_BG, fg=STOP_FG, activebackground=STOP_HOVER,
+                         activeforeground=STOP_FG_HOVER, font=FB(12),
                          bd=0, relief="flat", cursor="hand2", padx=18, pady=6)
         stop.pack(anchor="w", pady=(12, 0))
         return stop
@@ -2717,42 +3029,42 @@ class JointJogWindow:
     def _build_joint_tab(self, frame):
         ctrl = tk.Frame(frame, bg=BG_DARK)
         ctrl.pack(fill="x", pady=(10, 4))
-        tk.Label(ctrl, text="스텝:", fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        tk.Label(ctrl, text="스텝:", fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         for s in (1.0, 5.0, 10.0):
             ttk.Radiobutton(ctrl, text=f"{s:.0f}°", variable=self.step_var, value=s).pack(side="left", padx=3)
-        tk.Label(ctrl, text="    이동 시간:", fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        tk.Label(ctrl, text="    이동 시간:", fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         ttk.Spinbox(ctrl, from_=0.5, to=120.0, increment=0.5,
                     textvariable=self.duration_var, width=5).pack(side="left", padx=3)
-        tk.Label(ctrl, text="초", fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        tk.Label(ctrl, text="초", fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
 
         panel_border = tk.Frame(frame, bg=BORDER)
         panel_border.pack(fill="x", pady=(8, 4))
         panel = tk.Frame(panel_border, bg=BG_PANEL, padx=10, pady=8)
         panel.pack(fill="both", expand=True, padx=1, pady=1)
         tk.Label(panel, text="목표 위치 (도)", fg=MINT, bg=BG_PANEL,
-                 font=("Sans", 9, "bold")).pack(anchor="w", pady=(0, 6))
+                 font=FB(9)).pack(anchor="w", pady=(0, 6))
 
         for i, (lo, hi) in enumerate(MOTION_LIMITS_DEG):
             var = tk.DoubleVar(value=0.0)
             self.slider_vars.append(var)
             row = tk.Frame(panel, bg=BG_PANEL)
             row.pack(fill="x", pady=2)
-            tk.Label(row, text=f"J{i+1}", width=3, font=("Monospace", 10, "bold"),
+            tk.Label(row, text=f"J{i+1}", width=3, font=(MONO, 10, "bold"),
                      fg=MINT, bg=BG_PANEL).pack(side="left")
             lbl = tk.Label(row, text="   0.0°", width=9, anchor="e",
-                           fg=TEXT, bg=BG_PANEL, font=("Monospace", 10))
+                           fg=TEXT, bg=BG_PANEL, font=(MONO, 10))
             lbl.pack(side="left", padx=(4, 0))
             self.value_labels.append(lbl)
-            _btn(row, " − ", lambda i=i: self._step(i, -1), font=("Sans", 9)).pack(side="left", padx=(6, 0))
+            _btn(row, " − ", lambda i=i: self._step(i, -1), font=F(9)).pack(side="left", padx=(6, 0))
             ttk.Scale(row, from_=lo, to=hi, variable=var, orient="horizontal",
                       command=lambda v, i=i: self._on_slider(i, float(v))).pack(side="left", padx=4, fill="x", expand=True)
-            _btn(row, " + ", lambda i=i: self._step(i, +1), font=("Sans", 9)).pack(side="left", padx=(0, 6))
+            _btn(row, " + ", lambda i=i: self._step(i, +1), font=F(9)).pack(side="left", padx=(0, 6))
             tk.Label(row, text=f"{lo:.0f}° ~ {hi:.0f}°", fg=TEXT_DIM, bg=BG_PANEL,
-                     font=("Sans", 8), width=14).pack(side="left")
+                     font=F(8), width=14).pack(side="left")
 
         pose_row = tk.Frame(frame, bg=BG_DARK)
         pose_row.pack(fill="x", pady=(10, 4))
-        tk.Label(pose_row, text="빠른 자세:", fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        tk.Label(pose_row, text="빠른 자세:", fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         for name, angles in SAFE_POSES_DEG.items():
             _btn(pose_row, name, lambda a=angles: self._set_pose(a)).pack(side="left", padx=4)
         _btn(pose_row, "Home Zero 이동", self._move_home_zero).pack(side="left", padx=(12, 4))
@@ -2761,20 +3073,20 @@ class JointJogWindow:
         act.pack(fill="x", pady=(10, 0))
         _btn(act, "로봇에서 동기화", self._sync).pack(side="left", padx=(0, 8))
         _btn(act, "▶  목표로 이동", self._move,
-             bg="#14453a", fg=MINT, hover_bg="#1a5c4c", hover_fg="#b5f5d3",
-             font=("Sans", 11, "bold")).pack(side="left")
+             bg=PRIMARY_BG, fg=WHITE, hover_bg=PRIMARY_HOVER, hover_fg=WHITE, dis_bg=LAVENDER_100, dis_fg="#B3A3CC",
+             font=FB(11)).pack(side="left")
 
     def _build_tcp_tab(self, frame):
         ctrl = tk.Frame(frame, bg=BG_DARK)
         ctrl.pack(fill="x", pady=(10, 4))
-        tk.Label(ctrl, text="스텝:", fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        tk.Label(ctrl, text="스텝:", fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         for s in (0.5, 1.0, 5.0):
             ttk.Radiobutton(ctrl, text=f"{s:g} mm", variable=self.tcp_step_var, value=s).pack(side="left", padx=3)
-        tk.Label(ctrl, text="    이동 시간:", fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        tk.Label(ctrl, text="    이동 시간:", fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         ttk.Spinbox(ctrl, from_=0.3, to=20.0, increment=0.1,
                     textvariable=self.tcp_duration_var, width=5).pack(side="left", padx=3)
-        tk.Label(ctrl, text="초", fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
-        tk.Label(ctrl, text="    기준:", fg=TEXT, bg=BG_DARK, font=("Sans", 10)).pack(side="left")
+        tk.Label(ctrl, text="초", fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
+        tk.Label(ctrl, text="    기준:", fg=TEXT, bg=BG_DARK, font=F(10)).pack(side="left")
         ttk.Radiobutton(ctrl, text="bed", variable=self.tcp_frame_var, value="bed").pack(side="left", padx=3)
         ttk.Radiobutton(ctrl, text="base", variable=self.tcp_frame_var, value="base").pack(side="left", padx=3)
 
@@ -2784,20 +3096,20 @@ class JointJogWindow:
         panel.pack(fill="both", expand=True, padx=1, pady=1)
 
         tk.Label(panel, text="TCP Jog", fg=MINT, bg=BG_PANEL,
-                 font=("Sans", 10, "bold")).pack(anchor="w", pady=(0, 10))
+                 font=FB(10)).pack(anchor="w", pady=(0, 10))
         tk.Label(panel, textvariable=self.tcp_pos_var, fg=TEXT_DIM, bg=BG_PANEL,
-                 font=("Monospace", 10)).pack(anchor="w", pady=(0, 12))
+                 font=(MONO, 10)).pack(anchor="w", pady=(0, 12))
 
         grid = tk.Frame(panel, bg=BG_PANEL)
         grid.pack(anchor="w")
         axes = (("X", 0), ("Y", 1), ("Z", 2))
         for row_idx, (label, axis) in enumerate(axes):
-            tk.Label(grid, text=label, width=3, font=("Monospace", 11, "bold"),
+            tk.Label(grid, text=label, width=3, font=(MONO, 11, "bold"),
                      fg=MINT, bg=BG_PANEL).grid(row=row_idx, column=0, padx=(0, 8), pady=5)
             _btn(grid, "−", lambda a=axis: self._tcp_jog(a, -1), width=5,
-                 font=("Sans", 12, "bold")).grid(row=row_idx, column=1, padx=4, pady=5)
+                 font=FB(12)).grid(row=row_idx, column=1, padx=4, pady=5)
             _btn(grid, "+", lambda a=axis: self._tcp_jog(a, +1), width=5,
-                 font=("Sans", 12, "bold")).grid(row=row_idx, column=2, padx=4, pady=5)
+                 font=FB(12)).grid(row=row_idx, column=2, padx=4, pady=5)
 
         act = tk.Frame(frame, bg=BG_DARK)
         act.pack(fill="x", pady=(10, 0))
@@ -3079,10 +3391,14 @@ class LauncherGui:
         self.executor.add_node(self.node)
         self.root.title("로봇 시스템 대시보드")
         self.root.geometry("1280x800")
-        self.root.minsize(1060, 680)
+        self.root.minsize(1240, 720)
         self.root.configure(bg=BG_DARK)
 
         self.status_var = tk.StringVar(value="준비됨")
+        self._started_at = time.time()            # 첫 단계 자동 열기는 런처를 켠 직후 한 번만
+        self._ros2c_started = (0.0, None)         # (조회 시각, ros2_control_node 기동 epoch)
+        self._teach_cache = (None, None, None)    # (경로, mtime, 교시 epoch)
+        self._btn_meta = {}                       # 버튼 이름 -> (big, 바탕색): 대표 버튼 칠하기용
         self.robot_ready_var = tk.StringVar(value="--")
         self.moveit_ready_var = tk.StringVar(value="--")
         self.logging_ready_var = tk.StringVar(value="--")
@@ -3095,8 +3411,8 @@ class LauncherGui:
         self.last_joint_var = tk.StringVar(value="Joint 상태: 대기중")
         self.last_cur_var = tk.StringVar(value="전류: 대기중")
         self.tcp_status_var = tk.StringVar(value="TCP: 대기중")
-        self.tcp_base_vars = [tk.StringVar(value=f"{axis}: --") for axis in ("X", "Y", "Z")]
-        self.tcp_bed_vars = [tk.StringVar(value=f"{axis}: --") for axis in ("X", "Y", "Z")]
+        self.tcp_base_vars = [tk.StringVar(value="--") for _axis in ("X", "Y", "Z")]
+        self.tcp_bed_vars = [tk.StringVar(value="--") for _axis in ("X", "Y", "Z")]
         self.tcp_age_var = tk.StringVar(value="Joint age: --")
         self.cur_labels = []
         self.buttons = {}
@@ -3163,100 +3479,93 @@ class LauncherGui:
 
         _setup_ttk_styles(root)
 
-        # ── 메인 컨테이너 ──
-        main = tk.Frame(root, bg=BG_DARK, padx=20, pady=14)
+        # ── 라벤더 대시보드 (2026-10-16) ──
+        # 왼쪽 = 할 일 (상태 카드 -> 단계 띠 -> 고른 단계의 버튼), 오른쪽 = 지금 상황 (실시간 값, 노즐 위치).
+        # 버튼은 전부 처음에 만든다 (refresh_state 가 self.buttons[...] 를 바로 만진다). 단계는 보이기만 바꾼다.
+        _gradient_strip(root)
+        main = tk.Frame(root, bg=BG_DARK, padx=26, pady=12)
         main.pack(fill="both", expand=True)
 
-        # ═══ 헤더 ═══
+        # ═══ 헤더: 제목 + 한 줄 요약 / 툭툭 조그 + 전체 정지 ═══
         hdr = tk.Frame(main, bg=BG_DARK)
         hdr.pack(fill="x")
         left = tk.Frame(hdr, bg=BG_DARK)
         left.pack(side="left", fill="x", expand=True)
-        tk.Label(left, text="로봇 시스템 대시보드", font=("Sans", 20, "bold"),
+        tk.Label(left, text="로봇 시스템 대시보드", font=FB(21),
                  fg=TEXT, bg=BG_DARK).pack(anchor="w")
-        tk.Label(left, text="Bringup  ·  Motion  ·  Extrusion  ·  Logging",
-                 fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 10)).pack(anchor="w", pady=(2, 0))
-        can_log_chk = tk.Checkbutton(
-            left, text="CAN 로깅 (Robot Launch 시작 시)", variable=self.can_logging_var,
-            fg=TEXT_DIM, bg=BG_DARK, activebackground=BG_DARK, activeforeground=TEXT,
-            selectcolor=BG_DARK, font=("Sans", 10), bd=0, highlightthickness=0,
-            cursor="hand2", anchor="w",
-            command=lambda: self.status_var.set(
-                "CAN 로깅 " + ("ON — 다음 Robot Launch부터 기록" if self.can_logging_var.get()
-                              else "OFF — 다음 Robot Launch는 기록 안 함")))
-        can_log_chk.pack(anchor="w", pady=(4, 0))
+        summary = tk.Frame(left, bg=BG_DARK)
+        summary.pack(anchor="w", pady=(3, 0))
+        # ⚠️ 어느 베드가 활성인지 항상 보여준다. 안 보이면 펠티어 좌표로 경사 베드에
+        #    그리는 사고가 난다 (노즐이 판을 친다).
+        self.bed_var = tk.StringVar(value="베드: --")
+        self.bed_label_w = tk.Label(summary, textvariable=self.bed_var,
+                                    fg=TEXT_DIM, bg=BG_DARK, font=FM(11))
+        self.bed_label_w.pack(side="left")
+        self.summary_var = tk.StringVar(value="")
+        tk.Label(summary, textvariable=self.summary_var, fg=TEXT_DIM, bg=BG_DARK,
+                 font=F(11)).pack(side="left", padx=(10, 0))
+
         right = tk.Frame(hdr, bg=BG_DARK)
         right.pack(side="right")
-        _btn(right, "Robot 종료", self.stop_robot_launch,
-             fg=AMBER, hover_fg="#fbbf24", font=("Sans", 10)).pack(side="left", padx=(0, 8))
-        _btn(right, "MoveIt 종료", self.stop_moveit_launch,
-             fg=AMBER, hover_fg="#fbbf24", font=("Sans", 10)).pack(side="left", padx=(0, 8))
-        _btn(right, "ROS 전체 종료", self.stop_ros_processes,
-             fg=AMBER, hover_fg="#fbbf24", font=("Sans", 10)).pack(side="left", padx=(0, 8))
-        _btn(right, "런처 종료", self.close_launcher,
-             fg=TEXT_DIM, hover_fg=TEXT, font=("Sans", 10)).pack(side="left", padx=(0, 10))
+        jog_item = COMMAND_BY_LABEL["Joint Jog"]
+        self._jog_quick = _btn(right, "툭툭 조그", lambda it=jog_item: self.launch(it),
+                               bg=LAVENDER_100, fg=PURPLE_800, hover_bg=LAVENDER_200,
+                               hover_fg=PURPLE_800, font=FB(12), padx=18, pady=9)
+        self._jog_quick.configure(highlightthickness=0)
+        self._jog_quick.pack(side="left", padx=(0, 12))
+        Tooltip(self._jog_quick, jog_item["description"])
         stop_all = tk.Button(right, text="■  전체 정지", command=self.emergency_stop,
-                             bg="#dc2626", fg="#ffffff", activebackground="#b91c1c",
-                             activeforeground="#ffffff", font=("Sans", 14, "bold"),
-                             bd=0, relief="flat", padx=22, pady=10, cursor="hand2",
-                             highlightthickness=2, highlightbackground="#ef4444")
+                             bg=RED, fg=WHITE, activebackground=RED_DARK,
+                             activeforeground=WHITE, font=FB(15),
+                             bd=0, relief="flat", padx=24, pady=10, cursor="hand2",
+                             highlightthickness=0)
         stop_all.pack(side="left")
-        _hover_bind(stop_all, "#dc2626", "#ffffff", "#b91c1c", "#ffffff")
-
-        # 민트 액센트 라인
-        tk.Frame(main, bg=MINT, height=2).pack(fill="x", pady=(12, 0))
+        _hover_bind(stop_all, RED, WHITE, RED_DARK, WHITE)
 
         # ═══ CAN 헬스 경보 배너 (평소 숨김) ═══
         self.health_banner = tk.Frame(main, bg=RED)
         self.health_banner_var = tk.StringVar(value="")
         self.health_banner_label = tk.Label(
             self.health_banner, textvariable=self.health_banner_var,
-            fg="#ffffff", bg=RED, font=("Sans", 12, "bold"), pady=8)
-        self.health_banner_label.pack(fill="x")
+            fg=WHITE, bg=RED, font=FB(12), pady=8, wraplength=1180, justify="left", anchor="w")
+        self.health_banner_label.pack(fill="x", padx=14)
+        self.health_banner_label.bind(
+            "<Configure>", lambda e: self.health_banner_label.configure(wraplength=max(300, e.width - 8)))
         self._health_banner_visible = False
 
         body = tk.Frame(main, bg=BG_DARK)
-        body.pack(fill="both", expand=True)
+        body.pack(fill="both", expand=True, pady=(12, 0))
         self._body_frame = body
+        # 오른쪽 칸을 먼저 pack 한다. 왼쪽(expand)을 먼저 넣으면 단계 띠의 요청 폭이 커서 오른쪽이 밀려난다.
+        right_col = tk.Frame(body, bg=BG_DARK, width=360)
+        right_col.pack(side="right", fill="y", padx=(18, 0))
+        right_col.pack_propagate(False)
         left_col = tk.Frame(body, bg=BG_DARK)
         left_col.pack(side="left", fill="both", expand=True)
-        right_col = tk.Frame(body, bg=BG_DARK, width=330)
-        right_col.pack(side="right", fill="y", padx=(14, 0), pady=(12, 0))
-        right_col.pack_propagate(False)
 
-        # ═══ 상태 카드 ═══
+        # ═══ 상태 카드 (켜짐 = 초록, 꺼짐 = 회색: 꺼진 건 문제가 아니다) ═══
         cards = tk.Frame(left_col, bg=BG_DARK)
-        cards.pack(fill="x", pady=(12, 0))
+        cards.pack(fill="x")
         for c in range(4):
             cards.columnconfigure(c, weight=1, uniform="st")
-        self._add_status_card(cards, 0, "Robot", self.robot_ready_var)
-        self._add_status_card(cards, 1, "MoveIt", self.moveit_ready_var)
-        self._add_status_card(cards, 2, "Extruder", self.extruder_ready_var)
-        self._add_status_card(cards, 3, "Logging", self.logging_ready_var)
+        self._add_status_card(cards, 0, "Robot", "로봇")
+        self._add_status_card(cards, 1, "MoveIt", "MoveIt")
+        self._add_status_card(cards, 2, "Extruder", "압출기")
+        self._add_status_card(cards, 3, "Logging", "Logging 창")   # 기록 여부가 아니라 창이 떠 있는지
 
-        # ═══ 실시간 모니터링 ═══
-        self._add_monitor_panel(left_col)
+        # ═══ 단계 띠 ═══
+        self._current_step = None
+        self._recommended = "bringup"
+        self._step_auto = True          # 첫 갱신 때 한 번은 '다음 단계'로 저절로 연다
+        self._prev_ok = (None, None)
+        self._add_step_band(left_col)
 
-        # ═══ 작업 흐름 ═══
-        wf_hdr = tk.Frame(left_col, bg=BG_DARK)
-        wf_hdr.pack(fill="x", pady=(14, 0))
-        tk.Label(wf_hdr, text="작업 흐름", fg=MINT, bg=BG_DARK,
-                 font=("Sans", 10, "bold")).pack(side="left")
-        # ⚠️ 어느 베드가 활성인지 항상 보여준다. 안 보이면 펠티어 좌표로 경사 베드에
-        #    그리는 사고가 난다 (노즐이 판을 친다).
-        self.bed_var = tk.StringVar(value="베드: --")
-        self.bed_label_w = tk.Label(wf_hdr, textvariable=self.bed_var,
-                                    fg=TEXT_DIM, bg=BG_DARK, font=("Sans", 9, "bold"))
-        self.bed_label_w.pack(side="left", padx=(12, 0))
-        tk.Frame(wf_hdr, bg=BORDER, height=1).pack(side="left", fill="x", expand=True, padx=(10, 0), pady=1)
-
-        scroll_border = tk.Frame(left_col, bg=BORDER)
-        scroll_border.pack(fill="both", expand=True, pady=(6, 0))
-        scroll_inner = tk.Frame(scroll_border, bg=BG_DARK)
-        scroll_inner.pack(fill="both", expand=True, padx=1, pady=1)
-
-        canvas = tk.Canvas(scroll_inner, bg=BG_DARK, highlightthickness=0, bd=0)
-        vsb = ttk.Scrollbar(scroll_inner, orient="vertical", command=canvas.yview)
+        # ═══ 고른 단계의 버튼 카드 (넘치면 스크롤) ═══
+        holder = tk.Frame(left_col, bg=BG_DARK)
+        holder.pack(fill="both", expand=True, pady=(12, 0))
+        canvas = tk.Canvas(holder, bg=BG_DARK, highlightthickness=0, bd=0)
+        self._steps_canvas = canvas
+        vsb = ttk.Scrollbar(holder, orient="vertical", command=canvas.yview)
         bf = tk.Frame(canvas, bg=BG_DARK)
         bf.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
         bw = canvas.create_window((0, 0), window=bf, anchor="nw")
@@ -3276,6 +3585,9 @@ class LauncherGui:
                     return
             else:
                 return
+            lo, hi = canvas.yview()
+            if lo <= 0.0 and hi >= 1.0:
+                return                   # 다 보이면 스크롤할 게 없다 (위로 굴리면 빈 칸이 생겼다)
             if event.num == 4:
                 step = -1
             elif event.num == 5:
@@ -3290,135 +3602,375 @@ class LauncherGui:
         canvas.pack(side="left", fill="both", expand=True)
         vsb.pack(side="right", fill="y")
 
-        for idx, group in enumerate(WORKFLOW):
-            if idx > 0:
-                tk.Frame(bf, bg=BORDER, height=1).pack(fill="x", pady=(10, 0), padx=4)
-            sec = tk.Frame(bf, bg=BG_DARK)
-            sec.pack(fill="x", pady=(8, 2), padx=4)
-            tk.Label(sec, text="●", fg=MINT, bg=BG_DARK, font=("Sans", 8)).pack(side="left")
-            tk.Label(sec, text=f"  {group['section']}", fg=MINT, bg=BG_DARK,
-                     font=("Sans", 11, "bold")).pack(side="left")
-            self._add_button_grid(bf, group["items"])
+        self._step_cards = {}
+        for step in DASH_STEPS:
+            self._step_cards[step["key"]] = self._build_step_card(bf, step)
+        self._select_step("bringup", user=False)
 
+        # ═══ 오른쪽: 실시간 값 + 노즐 위치 ═══
+        self._add_monitor_panel(right_col)
         self._add_tcp_live_panel(right_col)
 
-        # ═══ 상태 바 ═══
+        # ═══ 아래: 상태글 한 줄(전체 폭) + CAN 로깅·종료 버튼 줄 (종료는 자주 안 쓰고 되돌리기 어려워 구석에) ═══
+        # 상태글이 버튼과 한 줄을 나누면 긴 안전 안내(Bed Free OFF 되돌아감 경고 등)가 잘렸다 (리뷰 10-16).
         bar = tk.Frame(main, bg=BG_DARK)
         bar.pack(fill="x", pady=(8, 0))
-        _btn(bar, "상태 새로고침", self.refresh_state, font=("Sans", 9)).pack(side="left")
-        tk.Label(bar, textvariable=self.status_var, fg=TEXT_DIM, bg=BG_DARK,
-                 font=("Sans", 9)).pack(side="left", padx=(12, 0))
+        _btn(bar, "상태 새로고침", self.refresh_state, font=F(9)).pack(side="left")
+        tk.Label(bar, textvariable=self.status_var, fg=TEXT, bg=BG_DARK,
+                 font=F(10), anchor="w").pack(side="left", fill="x", expand=True, padx=(12, 0))
+        bar2 = tk.Frame(main, bg=BG_DARK)
+        bar2.pack(fill="x", pady=(6, 0))
+        can_log_chk = tk.Checkbutton(
+            bar2, text="CAN 로깅 (Robot Launch 시작 시)", variable=self.can_logging_var,
+            fg=TEXT_DIM, bg=BG_DARK, activebackground=BG_DARK, activeforeground=TEXT,
+            selectcolor=WHITE, font=F(9), bd=0, highlightthickness=0,
+            cursor="hand2", anchor="w",
+            command=lambda: self.status_var.set(
+                "CAN 로깅 " + ("ON: 다음 Robot Launch부터 기록" if self.can_logging_var.get()
+                              else "OFF: 다음 Robot Launch는 기록 안 함")))
+        can_log_chk.pack(side="left")
+        for text, cmd, fg in (("런처 종료", self.close_launcher, TEXT_DIM),
+                              ("ROS 전체 종료", self.stop_ros_processes, AMBER_TEXT),
+                              ("MoveIt 종료", self.stop_moveit_launch, AMBER_TEXT),
+                              ("Robot 종료", self.stop_robot_launch, AMBER_TEXT)):
+            _btn(bar2, text, cmd, fg=fg, hover_fg=fg, font=F(9)).pack(side="right", padx=(6, 0))
 
         self.refresh_state()
         self.update_tcp_live()
         self.spin_ros()
         self._update_health_banner()
 
-    # ── 상태 카드 (왼쪽 색상 바 포함) ──
+    # ── 상태 카드 (둥근 카드: 점 + 이름 + 켜짐/꺼짐) ──
 
-    def _add_status_card(self, parent, col, title, var):
-        outer = tk.Frame(parent, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1)
-        outer.grid(row=0, column=col, sticky="nsew",
-                   padx=(0 if col == 0 else 4, 0 if col == 3 else 4), pady=2)
+    def _add_status_card(self, parent, col, key, title):
+        card = RoundedCard(parent, fill=CARD_FILL, radius=16, pad=14, bg=BG_DARK)
+        card.grid(row=0, column=col, sticky="nsew",
+                  padx=(0 if col == 0 else 6, 0 if col == 3 else 6))
+        b = card.body
+        top = tk.Frame(b, bg=CARD_FILL)
+        top.pack(fill="x")
+        dot = tk.Label(top, text="●", fg=OFF_DOT, bg=CARD_FILL, font=F(10))
+        dot.pack(side="left")
+        tk.Label(top, text=title, fg=TEXT_DIM, bg=CARD_FILL, font=FM(10)).pack(side="left", padx=(6, 0))
+        vl = tk.Label(b, text="--", fg=OFF_TEXT, bg=CARD_FILL, font=FB(18), anchor="w")
+        vl.pack(anchor="w", pady=(2, 0))
+        self.status_indicators[key] = dot
+        self.status_value_labels[key] = vl
 
-        accent = tk.Frame(outer, bg=TEXT_DIM, width=4)
-        accent.pack(side="left", fill="y")
-        accent.pack_propagate(False)
-        self.status_indicators[title] = accent
+    KPI_WORDS = {"Logging": ("열림", "닫힘")}
 
-        body = tk.Frame(outer, bg=BG_CARD, padx=12, pady=10)
-        body.pack(side="left", fill="both", expand=True)
+    def _set_kpi(self, key, ok):
+        on_word, off_word = self.KPI_WORDS.get(key, ("켜짐", "꺼짐"))
+        self.status_indicators[key].configure(fg=GREEN if ok else OFF_DOT)
+        self.status_value_labels[key].configure(text=on_word if ok else off_word,
+                                                fg=GREEN_TEXT if ok else OFF_TEXT)
 
-        tk.Label(body, text=title.upper(), fg=TEXT_DIM, bg=BG_CARD,
-                 font=("Sans", 9, "bold")).pack(anchor="w")
-        vl = tk.Label(body, textvariable=var, fg=TEXT, bg=BG_CARD,
-                      font=("Sans", 16, "bold"), anchor="w")
-        vl.pack(anchor="w", pady=(4, 0))
-        self.status_value_labels[title] = vl
+    # ── 단계 띠 (디자인 시스템의 Pipeline Band: 같은 크기 상자, 얇은 화살표, 고른 것만 강조) ──
 
-    # ── 실시간 모니터링 패널 ──
+    def _add_step_band(self, parent):
+        band = tk.Frame(parent, bg=LAVENDER_50, padx=10, pady=10)
+        band.pack(fill="x", pady=(14, 0))
+        self._band_boxes = {}
+        self._band_state_vars = {}
+        col = 0
+        seq = [st for st in DASH_STEPS if not st.get("aside")]
+        for i, step in enumerate(seq):
+            if i:
+                tk.Label(band, text="→", fg=GRAY_500, bg=LAVENDER_50, font=F(12)).grid(
+                    row=0, column=col, padx=3)
+                col += 1
+            band.columnconfigure(col, weight=1, uniform="band")
+            self._make_band_box(band, step, i + 1).grid(row=0, column=col, sticky="nsew")
+            col += 1
+        for step in DASH_STEPS:
+            if step.get("aside"):
+                tk.Frame(band, bg=LAVENDER_300, width=1).grid(row=0, column=col, sticky="ns", padx=10)
+                col += 1
+                band.columnconfigure(col, weight=1, uniform="band")
+                self._make_band_box(band, step, None).grid(row=0, column=col, sticky="nsew")
+                col += 1
+
+    def _make_band_box(self, band, step, number):
+        box = tk.Frame(band, bg=WHITE, padx=10, pady=7, cursor="hand2",
+                       highlightthickness=1, highlightbackground=LAVENDER_100)
+        title = (f"{number}  " if number else "") + step["title"]
+        t = tk.Label(box, text=title, fg=TEXT, bg=WHITE, font=FB(11), anchor="w", cursor="hand2")
+        t.pack(anchor="w", fill="x")
+        var = tk.StringVar(value=DASH_STEP_HINTS.get(step["key"], ""))
+        st = tk.Label(box, textvariable=var, fg=TEXT_DIM, bg=WHITE, font=F(9), anchor="w",
+                      cursor="hand2")
+        st.pack(anchor="w", fill="x")
+        box.on_click = lambda k=step["key"]: self._select_step(k)   # 시험이 직접 부른다
+        for w in (box, t, st):
+            w.bind("<Button-1>", lambda e, cb=box.on_click: cb())
+        self._band_boxes[step["key"]] = (box, t, st)
+        self._band_state_vars[step["key"]] = var
+        return box
+
+    def _paint_band(self):
+        rec_words = getattr(self, "_band_texts", {})
+        for key, (box, t, st) in self._band_boxes.items():
+            sel = key == self._current_step
+            rec = key == self._recommended
+            bg = LAVENDER_200 if sel else WHITE
+            box.configure(bg=bg, highlightthickness=1, highlightbackground=LAVENDER_100)
+            t.configure(bg=bg, fg=PURPLE_800 if sel else TEXT)
+            text, color = rec_words.get(key, (DASH_STEP_HINTS.get(key, ""), TEXT_DIM))
+            if rec:
+                text, color = ("다음 · " + text) if text else "다음", PURPLE_800
+            elif sel and color == GREEN_TEXT:
+                color = TEXT_DIM          # 연보라 위 초록 작은 글자는 안 읽힌다
+            self._band_state_vars[key].set(text)
+            st.configure(bg=bg, fg=color, font=FM(9) if rec else F(9))
+
+    def _select_step(self, key, user=True):
+        if key not in self._step_cards:
+            return
+        if user:
+            self._step_auto = False
+        if key != self._current_step:
+            if self._current_step is not None:
+                self._step_cards[self._current_step].pack_forget()
+            self._step_cards[key].pack(fill="x", padx=(0, 4), pady=(0, 8))
+            self._current_step = key
+            try:
+                self._steps_canvas.yview_moveto(0.0)
+            except Exception:
+                pass
+        self._paint_band()
+
+    def _update_band(self, robot_ok, moveit_ok, ext_ok, log_ok, hw="ready", teach_stale=True):
+        bed = self.bed_var.get().replace("베드: ", "")
+        bring = {"off": ("꺼짐", TEXT_DIM), "waiting": ("스토퍼 확인 대기", AMBER_TEXT),
+                 "stale": ("관절 상태 없음", RED_TEXT), "ready": ("켜짐", GREEN_TEXT),
+                 "unknown": ("확인 중", TEXT_DIM)}.get(hw, ("--", TEXT_DIM))
+        self._band_texts = {
+            "bringup": bring,
+            "moveit": ("켜짐", GREEN_TEXT) if moveit_ok else ("꺼짐", TEXT_DIM),
+            "teach": ((bed if bed and bed != "--" else "")
+                      + (" · 다시 필요" if robot_ok and teach_stale else ""), TEXT_DIM),
+            "run": (DASH_STEP_HINTS["run"], TEXT_DIM),
+            "extrude": ("압출기 켜짐", GREEN_TEXT) if ext_ok else ("압출기 꺼짐", TEXT_DIM),
+            "tools": (DASH_STEP_HINTS["tools"], TEXT_DIM),
+        }
+        self._recommended = recommended_step(robot_ok, moveit_ok, hw, teach_stale)
+        if self._step_auto:
+            # 런처를 막 켰을 때만 지금 할 단계를 연다 (창이 보이기 전). 그 뒤로는 절대 저절로 안 바꾼다:
+            # 누르려던 자리에 다른 단계의 버튼(예: 확인 없는 Bed Free ON)이 오는 사고가 난다 (리뷰 10-16).
+            self._step_auto = False
+            if time.time() - self._started_at < 1.5:
+                self._select_step(self._recommended, user=False)
+        self._paint_band()
+
+    def _robot_started_epoch(self):
+        """ros2_control_node 기동 시각 (10초 캐시). /proc 을 훑으므로 매 틱 하지 않는다."""
+        checked, val = self._ros2c_started
+        now = time.time()
+        if now - checked > 10.0:
+            val = ros2_control_started_epoch()
+            self._ros2c_started = (now, val)
+        return val
+
+    def _hw_state(self, robot_ok):
+        """'off' | 'waiting' | 'stale' | 'ready' | 'unknown'.
+
+        Robot Launch 프로세스가 떠도 하드웨어는 J2/J4 스토퍼 확인을 최대 90초 기다린다 (그동안 joint_states 없음).
+        프로세스만 보고 '켜짐'이라 하면 [Confirm] 을 놓친다.
+        """
+        if not robot_ok:
+            return "off"
+        if self.joint_state_ready():
+            return "ready"
+        started = self._robot_started_epoch()
+        age = None if started is None else time.time() - started
+        if not self.have_joint_state and time.time() - self._started_at < 4.0:
+            # 런처를 막 켰다: 아직 joint_states 를 못 받았을 뿐일 수 있다
+            return "waiting" if (age is not None and age < STOPPER_WAIT_SEC) else "unknown"
+        if age is not None and age < STOPPER_WAIT_SEC:
+            return "waiting"
+        return "stale"
+
+    def _teach_stale(self):
+        """활성 베드 교시가 지금 Robot Launch 보다 오래됐나. 모르면 True (다시 하라는 쪽).
+
+        Robot Launch 는 J1/J3/J5/J6 영점을 켜는 순간 자세로 다시 잡으므로 그 전 교시는 좌표계가 다르다
+        (cubemars teach_approach_pose.warn_if_teach_stale 와 같은 기준: bed.calibration.updated_at).
+        """
+        started = self._robot_started_epoch()
+        if started is None:
+            return True
+        path = active_bed_config_path()
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return True
+        cpath, cmtime, stamp = self._teach_cache
+        if cpath != path or cmtime != mtime:
+            stamp = None
+            mod = bed_config_io_module()
+            try:
+                cfg = mod.load_config(path) if mod else None
+                raw = (((cfg or {}).get("bed") or {}).get("calibration") or {}).get("updated_at")
+                if raw:
+                    from datetime import datetime
+                    stamp = datetime.fromisoformat(str(raw)).timestamp()
+            except Exception:
+                stamp = None
+            self._teach_cache = (path, mtime, stamp)
+        return stamp is None or stamp < started
+
+    def _set_primary(self, label, on):
+        """대표 버튼을 보라(지금 누를 차례)나 보통 버튼으로 칠한다."""
+        b = self.buttons.get(label)
+        if not isinstance(b, _StyledButton):
+            return
+        big, bg = self._btn_meta.get(label, (False, BG_DARK))
+        on_card = bg != BG_DARK
+        if on:
+            b.set_colors((PRIMARY_BG, WHITE), (PRIMARY_HOVER, WHITE), (LAVENDER_100, "#8E7BAE"))
+            b.configure(highlightthickness=0, font=FB(12) if big else FB(10))
+        else:
+            b.set_colors((WHITE if on_card else BTN_BG, TEXT), (BTN_HOVER, PURPLE_800),
+                         (bg if on_card else BTN_DIS_BG, BTN_DIS_FG))
+            b.configure(highlightthickness=1, font=FM(11) if big else F(10))
+
+    def _summary_text(self, robot_ok):
+        if not robot_ok:
+            return "·   로봇 꺼짐"
+        parts = []
+        try:
+            hours = self.robot_uptime_hours()
+        except Exception:
+            hours = None
+        if hours is not None:
+            parts.append(f"모터 전원 {int(hours)}시간")
+        h = self.last_health
+        age = time.time() - self.last_health_time if self.last_health_time else None
+        if h is None or age is None or age > 5.0:
+            parts.append("CAN 상태 기다리는 중")
+        elif any(h.get("lost", [])) or any(h.get("frozen", [])):
+            parts.append("CAN 이상")
+        else:
+            parts.append("CAN 정상")
+        return "·   " + "   ·   ".join(parts)
+
+    # ── 단계 카드 ──
+
+    def _build_step_card(self, parent, step):
+        card = RoundedCard(parent, fill=CARD_FILL, radius=18, pad=20, bg=BG_DARK)
+        b = card.body
+        seq = [st for st in DASH_STEPS if not st.get("aside")]
+        head = tk.Frame(b, bg=CARD_FILL)
+        head.pack(anchor="w")
+        if step in seq:      # 번호는 보라 (디자인 시스템의 섹션 번호), 이름은 검정
+            tk.Label(head, text=str(seq.index(step) + 1), fg=PURPLE_600, bg=CARD_FILL,
+                     font=FB(16)).pack(side="left", padx=(0, 10))
+        tk.Label(head, text=step["title"], fg=TEXT, bg=CARD_FILL, font=FB(16)).pack(side="left")
+        desc = tk.Label(b, text=step["desc"], fg=TEXT_DIM, bg=CARD_FILL, font=F(10), anchor="w",
+                        justify="left", wraplength=780)
+        desc.pack(anchor="w", fill="x", pady=(4, 12))
+        b.bind("<Configure>", lambda e, d=desc: d.configure(wraplength=max(300, e.width - 8)), add="+")
+        self._add_button_grid(b, step["main"], big=True, bg=CARD_FILL)
+        if step.get("more"):
+            tk.Label(b, text="그 밖", fg=TEXT_DIM, bg=CARD_FILL, font=FM(10)).pack(
+                anchor="w", pady=(16, 2))
+            self._add_button_grid(b, step["more"], bg=CARD_FILL)
+        sub = step.get("sub")
+        if sub:
+            box = tk.Frame(b, bg=LAVENDER_50, padx=14, pady=12)
+            box.pack(fill="x", pady=(18, 0))
+            tk.Label(box, text=sub["title"], fg=PURPLE_800, bg=LAVENDER_50, font=FB(12)).pack(anchor="w")
+            if sub.get("desc"):
+                sd = tk.Label(box, text=sub["desc"], fg=TEXT_DIM, bg=LAVENDER_50, font=F(9),
+                              anchor="w", justify="left", wraplength=760)
+                sd.pack(anchor="w", fill="x", pady=(2, 8))
+                box.bind("<Configure>", lambda e, d=sd: d.configure(wraplength=max(300, e.width - 30)),
+                         add="+")
+            self._add_button_grid(box, sub["items"], bg=LAVENDER_50)
+        return card
+
+    # ── 실시간 모니터링 (오른쪽 위 카드) ──
 
     def _add_monitor_panel(self, parent):
-        hdr = tk.Frame(parent, bg=BG_DARK)
-        hdr.pack(fill="x", pady=(14, 0))
-        tk.Label(hdr, text="실시간 모니터링", fg=MINT, bg=BG_DARK,
-                 font=("Sans", 10, "bold")).pack(side="left")
-        tk.Frame(hdr, bg=BORDER, height=1).pack(side="left", fill="x", expand=True, padx=(10, 0), pady=1)
+        fill = GRAY_050
+        card = RoundedCard(parent, fill=fill, radius=16, pad=14, bg=BG_DARK)
+        card.pack(fill="x")
+        b = card.body
+        head = tk.Frame(b, bg=fill)
+        head.pack(fill="x")
+        tk.Label(head, text="실시간", fg=TEXT, bg=fill, font=FB(12)).pack(side="left")
+        tk.Label(head, textvariable=self.last_joint_var, fg=TEXT_DIM, bg=fill,
+                 font=F(8)).pack(side="right")
 
-        panel_border = tk.Frame(parent, bg=BORDER)
-        panel_border.pack(fill="x", pady=(6, 0))
-        panel = tk.Frame(panel_border, bg=BG_PANEL, padx=14, pady=10)
-        panel.pack(fill="both", expand=True, padx=1, pady=1)
-
-        jf = tk.Frame(panel, bg=BG_PANEL)
-        jf.pack(fill="x")
-        tk.Label(jf, text="Joint 각도", width=10, font=("Sans", 10, "bold"),
-                 fg=TEXT_DIM, bg=BG_PANEL, anchor="w").pack(side="left")
-        for v in self.joint_vars:
-            tk.Label(jf, textvariable=v, width=10, fg=MINT, bg=BG_PANEL,
-                     font=("Monospace", 11), anchor="e").pack(side="left", padx=2)
-
-        hf = tk.Frame(panel, bg=BG_PANEL)
-        hf.pack(fill="x", pady=(6, 0))
-        tk.Label(hf, text="모터 전류", width=10, font=("Sans", 10, "bold"),
-                 fg=TEXT_DIM, bg=BG_PANEL, anchor="w").pack(side="left")
-        for v in self.cur_vars:
-            lb = tk.Label(hf, textvariable=v, width=10, fg=TEXT_DIM, bg=BG_PANEL,
-                          font=("Monospace", 11), anchor="e")
-            lb.pack(side="left", padx=2)
+        grid = tk.Frame(b, bg=fill)
+        grid.pack(fill="x", pady=(8, 0))
+        grid.columnconfigure(0, weight=1)
+        grid.columnconfigure(1, weight=1)
+        tk.Label(grid, text="관절 각도 (°)", fg=TEXT_DIM, bg=fill, font=FM(9)).grid(
+            row=0, column=0, sticky="w")
+        tk.Label(grid, text="모터 전류", fg=TEXT_DIM, bg=fill, font=FM(9)).grid(
+            row=0, column=1, sticky="e")
+        for i in range(6):
+            tk.Label(grid, textvariable=self.joint_vars[i], fg=MINT, bg=fill,
+                     font=(MONO, 11), anchor="w").grid(row=i + 1, column=0, sticky="w")
+            lb = tk.Label(grid, textvariable=self.cur_vars[i], fg=TEXT_DIM, bg=fill,
+                          font=(MONO, 11), anchor="e")
+            lb.grid(row=i + 1, column=1, sticky="e")
             self.cur_labels.append(lb)
+        tk.Label(b, textvariable=self.last_cur_var, fg=TEXT_DIM, bg=fill,
+                 font=F(8)).pack(anchor="e")
 
-        ts = tk.Frame(panel, bg=BG_PANEL)
-        ts.pack(fill="x", pady=(6, 0))
-        tk.Label(ts, textvariable=self.last_joint_var, fg=TEXT_DIM, bg=BG_PANEL,
-                 font=("Sans", 8)).pack(side="left", padx=(0, 16))
-        tk.Label(ts, textvariable=self.last_cur_var, fg=TEXT_DIM, bg=BG_PANEL,
-                 font=("Sans", 8)).pack(side="left")
-
-        ef = tk.Frame(panel, bg=BG_PANEL)
-        ef.pack(fill="x", pady=(8, 0))
-        tk.Label(ef, textvariable=self.extruder_last_var, fg=TEXT_DIM, bg=BG_PANEL,
-                 font=("Sans", 9)).pack(side="left", fill="x", expand=True)
-        _btn(ef, "Extruder 상태 조회", self.request_extruder_status,
-             font=("Sans", 9)).pack(side="left", padx=(8, 0))
-        _stop_btn(ef, "Extruder 전체 정지", self.stop_all_extruder).pack(side="left", padx=(6, 0))
+        tk.Frame(b, bg=GRAY_300, height=1).pack(fill="x", pady=(8, 8))
+        tk.Label(b, textvariable=self.extruder_last_var, fg=TEXT_DIM, bg=fill, font=F(9),
+                 anchor="w", justify="left", wraplength=320).pack(fill="x")
+        row = tk.Frame(b, bg=fill)
+        row.pack(fill="x", pady=(6, 0))
+        _btn(row, "압출기 상태 조회", self.request_extruder_status, font=F(9), bg=WHITE).pack(side="left")
+        _stop_btn(row, "압출 전체 정지", self.stop_all_extruder).pack(side="left", padx=(6, 0))
 
     def _add_tcp_live_panel(self, parent):
-        hdr = tk.Frame(parent, bg=BG_DARK)
-        hdr.pack(fill="x")
-        tk.Label(hdr, text="TCP Live", fg=MINT, bg=BG_DARK,
-                 font=("Sans", 10, "bold")).pack(side="left")
-        tk.Frame(hdr, bg=BORDER, height=1).pack(side="left", fill="x", expand=True, padx=(10, 0), pady=1)
+        fill = GRAY_050
+        card = RoundedCard(parent, fill=fill, radius=16, pad=14, bg=BG_DARK)
+        card.pack(fill="both", expand=True, pady=(12, 0))
+        b = card.body
+        head = tk.Frame(b, bg=fill)
+        head.pack(side="top", fill="x")
+        tk.Label(head, text="노즐 위치", fg=TEXT, bg=fill, font=FB(12)).pack(side="left")
+        tk.Label(head, textvariable=self.tcp_age_var, fg=TEXT_DIM, bg=fill,
+                 font=F(8)).pack(side="right")
+        tk.Label(b, textvariable=self.tcp_status_var, fg=TEXT_DIM, bg=fill,
+                 font=F(9), anchor="w").pack(side="top", fill="x", pady=(2, 6))
 
-        panel_border = tk.Frame(parent, bg=BORDER)
-        panel_border.pack(fill="x", pady=(6, 0))
-        panel = tk.Frame(panel_border, bg=BG_PANEL, padx=14, pady=12)
-        panel.pack(fill="both", expand=True, padx=1, pady=1)
-
-        tk.Label(panel, textvariable=self.tcp_status_var, fg=TEXT_DIM, bg=BG_PANEL,
-                 font=("Sans", 9)).pack(anchor="w")
-        tk.Label(panel, textvariable=self.tcp_age_var, fg=TEXT_DIM, bg=BG_PANEL,
-                 font=("Sans", 8)).pack(anchor="w", pady=(2, 10))
-
-        self._add_bed_view(panel)
-
-        tk.Label(panel, text="base_link", fg=MINT, bg=BG_PANEL,
-                 font=("Sans", 9, "bold")).pack(anchor="w")
-        for var in self.tcp_base_vars:
-            self._add_tcp_value_row(panel, var)
-
-        tk.Frame(panel, bg=BORDER, height=1).pack(fill="x", pady=12)
-
-        tk.Label(panel, text="bed frame", fg=MINT, bg=BG_PANEL,
-                 font=("Sans", 9, "bold")).pack(anchor="w")
-        for var in self.tcp_bed_vars:
-            self._add_tcp_value_row(panel, var)
-
-        actions = tk.Frame(panel, bg=BG_PANEL)
-        actions.pack(fill="x", pady=(14, 0))
-        _btn(actions, "TCP 갱신", self.update_tcp_live, font=("Sans", 9)).pack(side="left")
+        # 아래쪽부터: 버튼 줄 -> 좌표 표 -> 팔 보기. 공간이 모자라면 마지막에 넣는 베드 그림이 줄어든다
+        # (위에서부터 깔면 배너가 뜰 때 좌표 줄이 통째로 사라졌다, 리뷰 10-16).
+        actions = tk.Frame(b, bg=fill)
+        actions.pack(side="bottom", fill="x", pady=(8, 0))
+        _btn(actions, "TCP 갱신", self.update_tcp_live, font=F(9), bg=WHITE).pack(side="left")
         _btn(actions, "Bed축 다시읽기", self.reload_bed_frame,
-             font=("Sans", 9)).pack(side="left", padx=(6, 0))
+             font=F(9), bg=WHITE).pack(side="left", padx=(6, 0))
+
+        # 값은 숫자만(축·단위는 머리글). 한 줄에 X/Y/Z 를 넣으면서 축 이름·단위까지 넣었더니
+        # 칸이 모자라 Z 의 부호와 앞자리가 잘렸다 (-12.25 가 2.25 로 보임, 리뷰 10-16).
+        xyz = tk.Frame(b, bg=fill)
+        xyz.pack(side="bottom", fill="x")
+        self._tcp_xyz_frame = xyz
+        xyz.columnconfigure(0, minsize=46)
+        for c in (1, 2, 3):
+            xyz.columnconfigure(c, weight=1, uniform="xyz")
+        for c, axis in enumerate(("X", "Y", "Z"), start=1):
+            tk.Label(xyz, text=axis, fg=TEXT_DIM, bg=fill, font=FM(9), anchor="e").grid(
+                row=0, column=c, sticky="e")
+        tk.Label(xyz, text="mm", fg=TEXT_DIM, bg=fill, font=F(8), anchor="w").grid(
+            row=0, column=0, sticky="w")
+        for r, (name, vars_) in enumerate((("base", self.tcp_base_vars), ("베드", self.tcp_bed_vars)),
+                                          start=1):
+            tk.Label(xyz, text=name, fg=MINT, bg=fill, font=FM(10), anchor="w").grid(
+                row=r, column=0, sticky="w")
+            for c, var in enumerate(vars_, start=1):
+                tk.Label(xyz, textvariable=var, fg=TEXT, bg=fill, font=(MONO, 11, "bold"),
+                         anchor="e", width=8).grid(row=r, column=c, sticky="e")
+
+        self._add_bed_view(b)
 
     # ── 베드 아이소메트릭 뷰 ──
     # RViz를 안 띄우기로 했으므로(2026-08-06) 베드가 어디 있고 노즐이 그 위
@@ -3426,27 +3978,28 @@ class LauncherGui:
     # 사각형 네 점과 TCP 한 점을 아이소메트릭으로 투영하면 된다.
 
     BED_VIEW_W = 300
-    BED_VIEW_H = 210
+    BED_VIEW_H = 160
     _ISO_COS = math.cos(math.radians(30.0))
     _ISO_SIN = math.sin(math.radians(30.0))
 
     def _add_bed_view(self, parent):
-        self.bed_canvas = tk.Canvas(parent, width=self.BED_VIEW_W, height=self.BED_VIEW_H,
-                                    bg=BG_DARK, highlightthickness=1,
-                                    highlightbackground=BORDER, bd=0)
-        self.bed_canvas.pack(fill="x", pady=(0, 10))
-        self.bed_canvas.bind("<Configure>", lambda e: self._redraw_bed_view())
-
         # 팔은 218x358mm, 베드는 70x109mm다. 같이 그리면 베드가 화면의 30%로
         # 줄어들어 mm 단위로 보기 어렵다 — 그래서 기본은 꺼둔다.
-        row = tk.Frame(parent, bg=BG_PANEL)
-        row.pack(fill="x", pady=(0, 8))
+        # 팔 보기 줄을 먼저(아래에) 깔고 그림을 마지막에 넣는다: 공간이 모자라면 그림이 줄어든다.
+        pbg = parent.cget("bg")
+        row = tk.Frame(parent, bg=pbg)
+        row.pack(side="bottom", fill="x", pady=(0, 6))
         cb = tk.Checkbutton(row, text="로봇 팔 같이 보기", variable=self.show_arm_var,
                             command=self._redraw_bed_view,
-                            fg=TEXT_DIM, bg=BG_PANEL, selectcolor=BG_DARK,
-                            activebackground=BG_PANEL, activeforeground=MINT,
-                            font=("Sans", 9), bd=0, highlightthickness=0)
+                            fg=TEXT_DIM, bg=pbg, selectcolor=WHITE,
+                            activebackground=pbg, activeforeground=MINT,
+                            font=F(9), bd=0, highlightthickness=0)
         cb.pack(side="left")
+        self.bed_canvas = tk.Canvas(parent, width=self.BED_VIEW_W, height=self.BED_VIEW_H,
+                                    bg=WHITE, highlightthickness=1,
+                                    highlightbackground=GRAY_300, bd=0)
+        self.bed_canvas.pack(side="top", fill="both", expand=True, pady=(0, 6))
+        self.bed_canvas.bind("<Configure>", lambda e: self._redraw_bed_view())
         self._redraw_bed_view()
 
     def _iso(self, u, v, n, scale, cx, cy):
@@ -3465,7 +4018,7 @@ class LauncherGui:
         frame = self._load_bed_frame()
         if not frame:
             c.create_text(w / 2, h / 2, text="베드 교시 없음", fill=TEXT_DIM,
-                          font=("Sans", 10))
+                          font=F(10))
             return
 
         bw, bh = frame["width"], frame["height"]
@@ -3498,23 +4051,23 @@ class LauncherGui:
 
         pts = [P(u, v) for u, v in corners]
         flat = [x for p in pts for x in p]
-        c.create_polygon(*flat, fill="#14201c", outline="")
+        c.create_polygon(*flat, fill=LAVENDER_50, outline="")
 
         # 10mm 격자 — 크기 감각을 준다. ⚠️ 반드시 채우기 **뒤에** 그린다.
         # 앞에 그리면 폴리곤 fill이 덮어버려서 아예 안 보인다.
         step = 0.01
         k = step
         while k < bw - 1e-9:
-            c.create_line(*P(k, 0.0), *P(k, bh), fill="#22362f")
+            c.create_line(*P(k, 0.0), *P(k, bh), fill="#E2DCEC")
             k += step
         k = step
         while k < bh - 1e-9:
-            c.create_line(*P(0.0, k), *P(bw, k), fill="#22362f")
+            c.create_line(*P(0.0, k), *P(bw, k), fill="#E2DCEC")
             k += step
         c.create_polygon(*flat, fill="", outline=MINT, width=2)
 
         # u / v 축
-        c.create_line(*P(0, 0), *P(bw * 0.38, 0), fill="#f87171", width=2, arrow="last")
+        c.create_line(*P(0, 0), *P(bw * 0.38, 0), fill=RED, width=2, arrow="last")
         c.create_line(*P(0, 0), *P(0, bh * 0.30), fill=GREEN, width=2, arrow="last")
 
         # 모서리 점 — 실측=초록 / 합성=주황. 2점 교시에서 "합성한 쪽이 진짜 판
@@ -3532,17 +4085,17 @@ class LauncherGui:
             dx, dy = px - mid_x, py - mid_y
             norm = max((dx * dx + dy * dy) ** 0.5, 1e-6)
             c.create_text(px + dx / norm * 15, py + dy / norm * 13,
-                          text=corner_names[i], fill=col, font=("Sans", 8))
+                          text=corner_names[i], fill=TEXT_DIM, font=F(8))
 
         # 아래 정보줄
-        c.create_text(7, h - 21, anchor="w", fill=TEXT_DIM, font=("Sans", 8),
+        c.create_text(7, h - 21, anchor="w", fill=TEXT_DIM, font=F(8),
                       text=f"{bw*1000:.0f} × {bh*1000:.0f} mm   {frame['method']}")
         if measured_idx and len(measured_idx) < 4:
             c.create_oval(9, h - 12, 15, h - 6, fill=GREEN, outline="")
-            c.create_text(19, h - 9, anchor="w", fill=TEXT_DIM, font=("Sans", 8),
+            c.create_text(19, h - 9, anchor="w", fill=TEXT_DIM, font=F(8),
                           text=f"실측 {len(measured_idx)}")
             c.create_oval(58, h - 12, 64, h - 6, fill=AMBER, outline="")
-            c.create_text(68, h - 9, anchor="w", fill=TEXT_DIM, font=("Sans", 8),
+            c.create_text(68, h - 9, anchor="w", fill=TEXT_DIM, font=F(8),
                           text=f"합성 {4 - len(measured_idx)}")
 
         if arm and len(arm) >= 2:
@@ -3551,66 +4104,69 @@ class LauncherGui:
             scr = [P(a[0], a[1], a[2]) for a in arm]
             n_seg = len(scr) - 1
             for i in range(n_seg):
-                c.create_line(*scr[i], *scr[i + 1], fill="#4a7f6b",
+                c.create_line(*scr[i], *scr[i + 1], fill="#A9A2B8",
                               width=max(1, 4 - i // 2), capstyle="round")
             for i, (px, py) in enumerate(scr[:-1]):
                 r = 3 if i else 5
                 c.create_oval(px - r, py - r, px + r, py + r,
-                              fill=BG_DARK, outline="#6fb99c")
+                              fill=WHITE, outline=PURPLE_600)
 
         if bed_xyz is None:
             c.create_text(w - 7, h - 9, anchor="e", text="TCP --", fill=TEXT_DIM,
-                          font=("Sans", 8))
+                          font=F(8))
             return
 
         tu, tv, tn = bed_xyz
         foot, tip = P(tu, tv, 0.0), P(tu, tv, tn)
         inside = 0.0 <= tu <= bw and 0.0 <= tv <= bh
-        col = MINT if inside else RED
+        col = PURPLE_600 if inside else RED_TEXT
         # 바닥 그림자 + 수직 점선 + 노즐 점. 이 선 길이가 곧 "지금 몇 mm 떠 있나" 다.
         c.create_oval(foot[0] - 5, foot[1] - 2.5, foot[0] + 5, foot[1] + 2.5,
-                      outline="#3a5a4e")
+                      outline="#C9C2D6")
         c.create_line(*foot, *tip, fill=col, width=1, dash=(2, 2))
         c.create_oval(tip[0] - 5, tip[1] - 5, tip[0] + 5, tip[1] + 5,
                       fill=col, outline=BG_DARK, width=1)
-        c.create_text(w - 7, h - 21, anchor="e", fill=col, font=("Sans", 9, "bold"),
+        c.create_text(w - 7, h - 21, anchor="e", fill=col, font=FB(9),
                       text=f"높이 {tn*1000:+.1f} mm")
         if not inside:
-            c.create_text(w - 7, h - 9, anchor="e", fill=RED, font=("Sans", 8),
+            c.create_text(w - 7, h - 9, anchor="e", fill=RED_TEXT, font=F(8),
                           text="⚠ 판 밖")
 
     def _add_tcp_value_row(self, parent, var):
         tk.Label(parent, textvariable=var, fg=TEXT, bg=BG_PANEL,
-                 font=("Monospace", 15, "bold"), anchor="e").pack(fill="x", pady=2)
+                 font=(MONO, 15, "bold"), anchor="e").pack(fill="x", pady=2)
 
     # ── 작업 흐름 버튼 격자 ──
 
-    def _add_button_grid(self, bf, labels):
-        """버튼을 GRID_COLUMNS 열 격자로 깐다.
+    def _add_button_grid(self, bf, labels, big=False, bg=BG_DARK):
+        """버튼을 GRID_COLUMNS 열 격자로 깐다. 설명은 툴팁 (2026-08-07).
 
-        예전에는 한 줄에 [버튼][정지][설명글] 이었는데, 명령이 30개라 세로로
-        3~4화면이 됐다. 설명은 툴팁으로 내리고 격자로 바꿔서 한 화면에 담는다.
-        (2026-08-07)
+        big = 단계의 자주 쓰는 버튼 (크게). 카드 위 버튼은 흰색. 대표(보라)는 refresh_state 가
+        지금 누를 차례일 때만 칠한다 (_set_primary).
         """
-        grid = tk.Frame(bf, bg=BG_DARK)
-        grid.pack(fill="x", padx=8, pady=(2, 0))
+        grid = tk.Frame(bf, bg=bg)
+        grid.pack(fill="x")
         for c in range(GRID_COLUMNS):
             grid.columnconfigure(c, weight=1, uniform="cmd")
 
+        on_card = bg != BG_DARK
         for i, label in enumerate(labels):
             item = COMMAND_BY_LABEL[label]
-            cell = tk.Frame(grid, bg=BG_DARK)
+            cell = tk.Frame(grid, bg=bg)
             cell.grid(row=i // GRID_COLUMNS, column=i % GRID_COLUMNS,
-                      sticky="ew", padx=3, pady=3)
-
-            button = _btn(cell, label, lambda it=item: self.launch(it))
+                      sticky="ew", padx=4, pady=4)
+            button = _btn(cell, label, lambda it=item: self.launch(it),
+                          bg=WHITE if on_card else BTN_BG,
+                          dis_bg=bg if on_card else BTN_DIS_BG,
+                          font=FM(11) if big else F(10), pady=10 if big else 6)
             button.pack(side="left", fill="x", expand=True)
             self.buttons[label] = button
+            self._btn_meta[label] = (big, bg)
             Tooltip(button, item["description"])
 
             if label in STOPPABLE_LABELS:
                 sb = _stop_btn(cell, "■", lambda it=item: self.stop(it), width=3)
-                sb.pack(side="left", padx=(3, 0))
+                sb.pack(side="left", padx=(4, 0), fill="y")
                 self.stop_buttons[label] = sb
                 Tooltip(sb, f"{label} 정지")
 
@@ -3723,15 +4279,15 @@ class LauncherGui:
         arm_base_pts = ([[q.pose.position.x, q.pose.position.y, q.pose.position.z]
                          for q in resp.pose_stamped]
                         if len(resp.pose_stamped) > 1 else None)
-        for axis, value, var in zip(("X", "Y", "Z"), xyz, self.tcp_base_vars):
-            var.set(f"{axis}: {value * 1000.0:8.2f} mm")
+        for value, var in zip(xyz, self.tcp_base_vars):
+            var.set(f"{value * 1000.0:.2f}")
 
         frame = self._load_bed_frame()
         if frame is None:
             self._tcp_bed_xyz = None
             self._arm_bed_pts = None
-            for axis, var in zip(("X", "Y", "Z"), self.tcp_bed_vars):
-                var.set(f"{axis}:       -- mm")
+            for var in self.tcp_bed_vars:
+                var.set("--")
         else:
             rel = [xyz[i] - frame["origin"][i] for i in range(3)]
             bed_xyz = [
@@ -3746,8 +4302,8 @@ class LauncherGui:
                                      for pt in [[0.0, 0.0, 0.0]] + arm_base_pts]
             else:
                 self._arm_bed_pts = None
-            for axis, value, var in zip(("X", "Y", "Z"), bed_xyz, self.tcp_bed_vars):
-                var.set(f"{axis}: {value * 1000.0:8.2f} mm")
+            for value, var in zip(bed_xyz, self.tcp_bed_vars):
+                var.set(f"{value * 1000.0:.2f}")
         self._redraw_bed_view()
 
         age = time.time() - self.last_joint_state_time
@@ -3789,8 +4345,8 @@ class LauncherGui:
             self.cur_vars[idx].set(f"I{idx+1}: {a:+.2f}A")
             mag = abs(a)
             self.cur_labels[idx].configure(
-                fg=RED if mag >= self.HIGH_CURRENT_A
-                else TEXT_DIM if mag < self.IDLE_CURRENT_A else GREEN)
+                fg=RED_TEXT if mag >= self.HIGH_CURRENT_A
+                else TEXT_DIM if mag < self.IDLE_CURRENT_A else GREEN_TEXT)
         self.last_cur_var.set(f"전류: {_t.strftime('%H:%M:%S')}")
 
     def extruder_status_callback(self, msg):
@@ -3966,8 +4522,15 @@ class LauncherGui:
 
     def _show_health_banner(self, text, color):
         self.health_banner_var.set(tk_safe_text(text))
-        self.health_banner.configure(bg=color)
-        self.health_banner_label.configure(bg=color)
+        # 흰 글자가 주황 위에서는 안 읽힌다 (2.4:1) -> 주황은 검은 글자, 빨강은 진한 빨강 바탕
+        if color == AMBER:
+            bg, fg = AMBER, INK
+        elif color == RED:
+            bg, fg = RED_BANNER, WHITE
+        else:
+            bg, fg = color, WHITE
+        self.health_banner.configure(bg=bg)
+        self.health_banner_label.configure(bg=bg, fg=fg)
         if not self._health_banner_visible:
             self.health_banner.pack(fill="x", pady=(8, 0), before=self._body_frame)
             self._health_banner_visible = True
@@ -4260,11 +4823,20 @@ class LauncherGui:
         self.logging_ready_var.set("ON" if log_ok else "OFF")
         self.extruder_ready_var.set("ON" if ext_node_ok else "OFF")
 
-        for title, ok in [("Robot", robot_ok), ("MoveIt", moveit_ok),
-                           ("Extruder", ext_node_ok), ("Logging", log_ok)]:
-            c = GREEN if ok else RED
-            self.status_indicators[title].configure(bg=c)
-            self.status_value_labels[title].configure(fg=c)
+        # 화면 꾸밈(상태 카드·단계 띠·요약줄)에서 무슨 일이 나도 아래 버튼 상태 갱신과 다음 예약은
+        # 계속돼야 한다 (여기서 예외가 나면 2.5초 갱신이 영영 멈춘다).
+        try:
+            for key, ok in [("Robot", robot_ok), ("MoveIt", moveit_ok),
+                            ("Extruder", ext_node_ok), ("Logging", log_ok)]:
+                self._set_kpi(key, ok)
+            hw = self._hw_state(robot_ok)
+            stale = self._teach_stale() if robot_ok else True
+            self._update_band(robot_ok, moveit_ok, ext_node_ok, log_ok, hw, stale)
+            for label, on in primary_states(robot_ok, moveit_ok, hw, ext_gui_ok).items():
+                self._set_primary(label, on)
+            self.summary_var.set(self._summary_text(robot_ok))
+        except Exception as e:
+            self.status_var.set(f"화면 갱신 오류 (동작에는 지장 없음): {e}")
 
         self._set_button_state("Confirm J2+J4 Stopper", "normal")
         self._set_button_state("J2+J4 Free", "normal" if robot_ok else "disabled")
@@ -4287,6 +4859,10 @@ class LauncherGui:
         self.buttons["Logging GUI"].configure(state="disabled" if log_ok else "normal")
         self.buttons["Extruder GUI"].configure(state="disabled" if ext_gui_ok else "normal")
         self.buttons["CAN Logging Status"].configure(state="normal" if robot_ok else "disabled")
+        try:
+            self._jog_quick.configure(state=str(self.buttons["Joint Jog"].cget("state")))
+        except Exception:
+            pass
         # extruder_serial_node가 5Hz로 STATUS를 보내 STATE를 계속 퍼블리시하므로
         # 런처가 따로 STATUS를 또 쏠 필요가 없다 (시리얼 트래픽 중복).
         self.root.after(REFRESH_PERIOD_MS, self.refresh_state)
