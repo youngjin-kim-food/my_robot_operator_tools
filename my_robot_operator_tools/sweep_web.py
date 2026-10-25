@@ -49,18 +49,21 @@ PAPER_NOTES = os.path.join(W.RECORDS_ROOT, "paper_notes")
 PAPER_FILE = os.path.join(PAPER_NOTES, "paper_checklist_state.json")
 PAPER_SECTIONS = [
     ("1. 실험 전 측정·결정", [
-        ("p.measure", "Table 1·§2.2 실물 측정: 노즐 지름, 배럴 안지름, 리드 피치, 분말 제품명 "
+        ("p.measure", "Table 1·§2.2 실물 측정: 노즐 지름, 배럴 안지름, 리드 피치, 분말 제품명, 판 실측 가로·세로 "
                       "(스윕 체크리스트 A 칸에 넣으면 자동 표시)", "measure"),
         ("p.wedge", "쐐기 5개 각도계 실측", "wedge"),
         ("p.labels", "사진: 분말 포장(제품명·제조사·원료), J1·J2 모터 라벨", "labels"),
-        ("p.rheometer", "유변계 대여 여부 (되면 같은 배치로 항복응력 → §3.3 이 '측정'이 된다)", None),
-        ("p.d2zero", "2일차 첫 0° 장 수 결정 (지금 1장 → 2일차 드리프트 검정 불가)", None),
+        ("p.camera", "카메라 거치대 (판 법선 위 30 cm)·폰 경사계 앱·슬럼프 원통 준비", "camera"),
+        ("p.rheometer", "유변계 대여 여부 (안 되면 날마다 슬럼프 시험으로 같은 배치 항복응력을 추정)", None),
+        ("p.design", "블록 순서 안 B 확정 (10-25): 1일 0→20→10→끝 0°, 2일 0→15→5→끝 0°. "
+                     "분석 계획 paper_notes/20261025_sweep_analysis_plan.md", None),
     ]),
     ("2. 실험: 경사각 스윕", [
-        ("p.day1", "1일차: 0° · 20° · 0° 재측정", "day1"),
-        ("p.day2", "2일차: 0° · 5° · 10° · 15° · 0° 재측정", "day2"),
-        ("p.photos", "사진 분석 (판 모서리 4점)", "photos"),
-        ("p.report", "보고서 만들기 (Table 2·3, 그림 5종, 통계)", "report"),
+        ("p.day1", "1일차: 0° · 20° · 10° · 끝 0° (블록마다 채움 2 + 외곽선 원 1, 끝 0° 는 1 + 1)", "day1"),
+        ("p.day2", "2일차: 0° · 15° · 5° · 끝 0°", "day2"),
+        ("p.paste", "페이스트: 날마다 슬럼프 시작·끝, 밀도, 수분 시료 (젖은 무게 → 건조 후)", "paste"),
+        ("p.photos", "사진 분석 (판 모서리 4점, 외곽선 원은 5분 뒤 사진도)", "photos"),
+        ("p.report", "보고서 만들기 (블록 모형·잡음·표·그림)", "report"),
     ]),
     ("3. 문헌 확인 (학교 접속)", [
         ("p.cui", "Cui et al. 2025 원문: 팔 축 수·노즐 기울임 ('최초' 주장, 색인으로는 4축 SCARA 확인)", None),
@@ -81,13 +84,13 @@ PAPER_SECTIONS = [
         ("p.fig456", "Fig 4~6 각도별 사진·지표·중력 (보고서 그림을 원고 크기로 다듬기)", None),
         ("p.supp", "보충자료 S1~S5 (travel 표, 로봇 상세, 프로브 시뮬레이션, 압출기, 사진 분석 검증)", None),
     ]),
-    ("6. 투고 준비 (IFSET, Elsevier)", [
-        ("p.word", "Word 변환 + Elsevier 참고문헌 양식", None),
+    ("6. 투고 준비 (저널은 지도교수와 정함: JFPE 또는 Foods 권장. IFSET 는 확인 결과를 싣지 않는다)", [
+        ("p.word", "Word 변환 + 그 저널 참고문헌 양식", None),
         ("p.authors", "저자·소속·교신저자, CRediT 기여 진술", None),
         ("p.funding", "해수부 과제 사사 문구·과제번호", None),
         ("p.ai", "생성형 AI 사용 고지 (Elsevier 정책: 원고 작성에 썼다면 고지문 필요)", None),
         ("p.declare", "이해상충·데이터 가용성 진술", None),
-        ("p.relevance", "Industrial relevance 진술문 (IFSET 필수) 최종", None),
+        ("p.relevance", "저널별 필수 진술 (JFPE: Practical applications, IFSET: Industrial relevance)", None),
         ("p.cover", "Cover letter", None),
         ("p.review", "공저자·지도교수 검토", None),
         ("p.ssrn", "SSRN 프리프린트 업로드 (투고와 같은 날)", None),
@@ -100,9 +103,15 @@ def paper_auto(st, session_dir):
     """스윕 기록·파일로 진행 상황을 낸다 -> {자동키: {"done": bool, "text": str}}."""
     out = {}
     f = (st or {}).get("fields", {}) if st else {}
-    need = ("nozzle_mm", "barrel_mm", "pitch_mm", "product")
+    need = ("nozzle_mm", "barrel_mm", "pitch_mm", "product", "plate_w_mm", "plate_h_mm")
     n = sum(1 for k in need if str(f.get(k, "")).strip())
     out["measure"] = {"done": n == len(need), "text": f"{n}/{len(need)} 입력"}
+    cam = bool(st and st.get("checks", {}).get("prep.camera") and st.get("checks", {}).get("prep.slump"))
+    out["camera"] = {"done": cam, "text": "스윕 A 체크됨" if cam else "스윕 A 미체크"}
+    pk = [f"{k}_d{d}" for d in (1, 2) for k in ("slump_start", "slump_end")] + \
+         [f"{k}_d{d}_1" for d in (1, 2) for k in ("density", "moist_wet", "moist_dry")]
+    n = sum(1 for k in pk if str(f.get(k, "")).strip())
+    out["paste"] = {"done": n == len(pk), "text": f"{n}/{len(pk)} 입력"}
     wk = [f"wedge_{a}" for a in (0, 5, 10, 15, 20)]
     n = sum(1 for k in wk if str(f.get(k, "")).strip())
     out["wedge"] = {"done": n == 5, "text": f"{n}/5 입력"}
@@ -116,7 +125,8 @@ def paper_auto(st, session_dir):
             for k in keys:
                 done += sum(1 for p in st["blocks"][k]["prints"] if p.get("run") and p.get("executed"))
         out[f"day{day}"] = {"done": done >= tot, "text": f"인쇄 {done}/{tot}장"}
-    linked = analysed = 0
+    linked = analysed = need5 = done5 = 0
+    reps = {k: r for k, _d, _t, _a, r in W.PLAN}
     if st and session_dir:
         for k, b in st["blocks"].items():
             for i, p in enumerate(b["prints"], start=1):
@@ -124,7 +134,12 @@ def paper_auto(st, session_dir):
                     linked += 1
                     if os.path.exists(os.path.join(session_dir, "photos", f"{k}_{i}_top_extrusion.json")):
                         analysed += 1
-    out["photos"] = {"done": linked > 0 and analysed == linked, "text": f"분석 {analysed}/{linked}장"}
+                    if k in reps and W.print_kind(reps[k], i) == "outline":
+                        need5 += 1
+                        if os.path.exists(os.path.join(session_dir, "photos", f"{k}_{i}_top5_extrusion.json")):
+                            done5 += 1
+    out["photos"] = {"done": linked > 0 and analysed == linked and done5 == need5,
+                     "text": f"분석 {analysed}/{linked}장, 5분 뒤 {done5}/{need5}장"}
     rp = os.path.join(session_dir, "report", "report.md") if session_dir else None
     if rp and os.path.exists(rp):
         out["report"] = {"done": True, "text": "만듦 " + time.strftime("%m/%d %H:%M",
@@ -191,15 +206,17 @@ class SweepService:
     """웹 요청 하나 = 디스크에서 읽고 → 고치고 → 저장 (잠금 안에서). 기기 여럿이 같이 써도 안전."""
 
     def __init__(self, root=None, pointer=None, runs_dir=None, cubemars=None, probe_config=None,
-                 paper_file=None, paper_notes=None):
+                 paper_file=None, paper_notes=None, verify_root=None):
         self.paper_file = paper_file or PAPER_FILE
         self.paper_notes = paper_notes or PAPER_NOTES
         self.root = root or W.RECORDS_ROOT
+        self.verify_root = verify_root or self.root     # verify_bed_z.py 가 기록을 남기는 곳
         self.pointer = pointer or W.POINTER_FILE
         self.runs_dir = runs_dir or W.RUNS_DIR
         self.cubemars = cubemars or W.CUBEMARS
         self.probe_config = probe_config         # None = 활성 베드 설정
         self.lock = threading.Lock()
+        self.busy = set()          # 분석 중인 사진 칸 (block, rep, shot): 그동안 다시 올리기를 막는다
         self.report = {"running": False, "rc": None, "log": "", "started": None}
 
     # ── 상태 ──
@@ -250,17 +267,25 @@ class SweepService:
             elif len(p) == 3 and p[0] == "blocks" and p[1] in BLOCK_KEYS and p[2] in BLOCK_FIELD_KEYS:
                 st["blocks"][p[1]][p[2]] = str(value)[:40]
             elif len(p) == 5 and p[0] == "blocks" and p[1] in BLOCK_KEYS and p[2] == "prints" \
-                    and p[4] in ("photo", "note"):
+                    and p[4] in ("photo", "photo5", "note"):
                 pr = self._print(st, p[1], p[3])
-                pr[p[4]] = bool(value) if p[4] == "photo" else str(value)[:200]
+                pr[p[4]] = str(value)[:200] if p[4] == "note" else bool(value)
             else:
                 raise PermissionError(f"고칠 수 없는 칸: {p}")
         return self._apply(fn)[0]
 
-    def set_mix(self, day):
+    def set_mix(self, day, when=None):
+        """배합 시각: 지금, 또는 'HH:MM' 직접 입력. 이미 시작한 그날 장들의 경과 시간도 다시 낸다."""
         if str(day) not in ("1", "2"):
             raise KeyError("일차는 1 또는 2")
-        return self._apply(lambda st: st["mix_time"].__setitem__(str(day), W.now_iso()))[0]
+        iso = W.parse_mix_time(when) if when else W.now_iso()
+
+        def fn(st):
+            st["mix_time"][str(day)] = iso
+            return W.recompute_elapsed(st, day)
+        st, n = self._apply(fn)
+        return st, ({"info": f"{day}일차 배합 {iso[11:16]}, 이미 시작한 {n}장의 경과 시간을 다시 냈습니다"}
+                    if n else {})
 
     def print_start(self, block, rep):
         day = next(d for k, d, *_ in W.PLAN if k == block) if block in BLOCK_KEYS else None
@@ -288,6 +313,7 @@ class SweepService:
                                   "이 장의 인쇄가 끝났는지 확인하세요.")
             for k in ("run", "executed", "track_mm", "material"):
                 pr[k] = info.get(k)
+            pr["end"] = W.now_iso()            # 5분 뒤 사진 시각의 기준
             return info
         st, info = self._apply(fn)
         extra = {}
@@ -313,6 +339,33 @@ class SweepService:
             extra["warn"] = (f"각도 출처가 '{r.get('source')}' 입니다 (probed 아님). "
                              "[베드 평면 교정] 을 아직 안 한 것 같습니다.")
         return st, extra
+
+    def verify(self, block):
+        """[베드 평면 교정] 뒤에 한 번 더 돌린 [Bed Z 검증] 기록 -> 검증 평균·남은 기울기."""
+        if block not in BLOCK_KEYS:
+            raise KeyError(f"블록 없음: {block}")
+        fit_at = W.read_probe_result(self.probe_config).get("fit_at")
+        if not fit_at:
+            # 교정 시각이 없으면 아무 옛 검증 기록이나 집게 된다
+            raise LookupError("활성 베드 설정에 [베드 평면 교정] 기록이 없습니다. 교정부터 하세요.")
+        r = W.read_verify_result(fit_at, root=self.verify_root)
+        if r is None:
+            raise LookupError("[베드 평면 교정] 뒤에 돌린 [Bed Z 검증] 기록이 없습니다. "
+                              "[Bed Z 검증] 을 5지점 돌린 뒤 다시 누르세요.")
+
+        def fn(st):
+            b = st["blocks"][block]
+            b["verify_mean_mm"] = f"{r['verify_mean_mm']:+.3f}"
+            if r.get("verify_tilt_deg") is not None:
+                b["verify_tilt_deg"] = f"{r['verify_tilt_deg']:.3f}"
+        st = self._apply(fn)[0]
+        tilt = r.get("verify_tilt_deg")
+        txt = (f"평균 {r['verify_mean_mm']:+.2f} mm, 남은 기울기 "
+               + (f"{tilt:.2f}°" if tilt is not None else "못 냄 (지점 부족)"))
+        if r["ok"]:
+            return st, {"info": f"검증값 읽음 ({r['at'][11:16]}): {txt} — 통과"}
+        return st, {"warn": f"검증 기준 밖 ({txt}; 기준 ±{W.VERIFY_MEAN_OK_MM} mm, "
+                            f"{W.VERIFY_TILT_OK_DEG}°). [베드 평면 교정] 부터 다시 하세요."}
 
     # ── 논문 체크리스트 (세션과 무관, 하나) ──
     def paper_state(self):
@@ -363,13 +416,21 @@ class SweepService:
         return p
 
     # ── 사진 ──
-    def photo_path(self, block, rep):
-        d = self.session_dir()
-        return W.find_photo(d, block, int(rep)) if d else None
+    @staticmethod
+    def _shot(shot):
+        shot = shot or "top"
+        if shot not in W.SHOTS:
+            raise KeyError(f"사진 종류 없음: {shot}")
+        return shot
 
-    def upload_photo(self, block, rep, data, content_type):
+    def photo_path(self, block, rep, shot="top"):
+        d = self.session_dir()
+        return W.find_photo(d, block, int(rep), self._shot(shot)) if d else None
+
+    def upload_photo(self, block, rep, data, content_type, shot="top"):
         if block not in BLOCK_KEYS:
             raise KeyError(f"블록 없음: {block}")
+        shot = self._shot(shot)
         ext = ".png" if "png" in (content_type or "") else ".jpg"
         if not data or len(data) > MAX_UPLOAD:
             raise ValueError("사진이 비었거나 너무 큽니다 (40 MB 까지)")
@@ -377,23 +438,27 @@ class SweepService:
             raise ValueError("JPEG/PNG 사진만 올릴 수 있습니다")
 
         def fn(st):
-            self._print(st, block, rep)
+            pr = self._print(st, block, rep)
+            if (block, int(rep), shot) in self.busy:
+                raise LookupError("이 칸의 사진을 지금 분석하고 있습니다. 분석이 끝난 뒤 다시 올리세요.")
             d = st["session_dir"]
-            base = os.path.join(d, "photos", W.photo_base(block, int(rep)))
-            os.makedirs(os.path.dirname(base), exist_ok=True)
-            for old in (".jpg", ".jpeg", ".png", ".JPG", ".JPEG", ".PNG"):
-                if os.path.exists(base + old) and old != ext:
-                    os.replace(base + old, base + old + ".old")   # 지우지 않고 비켜둔다
-            with open(base + ext, "wb") as f:
+            os.makedirs(os.path.join(d, "photos"), exist_ok=True)
+            # 같은 칸에 다시 올리면 옛 사진·분석은 지우지 않고 .oldN 으로 비켜 둔다 (검증 A-8).
+            moved = W.retire_photo(d, block, int(rep), shot)
+            path = os.path.join(d, "photos", W.photo_base(block, int(rep), shot) + ext)
+            with open(path, "wb") as f:
                 f.write(data)
-            self._print(st, block, rep)["photo"] = True
-            return base + ext
-        return self._apply(fn)
+            flag = W.SHOT_FLAG[shot]
+            pr[flag] = True
+            pr[flag + "_at"] = W.now_iso()      # 올린 시각 = 찍은 시각 (카메라 버튼으로 바로 올린다)
+            return path, moved
+        st, (path, moved) = self._apply(fn)
+        return st, path, moved
 
-    def photo_view(self, block, rep, max_side=1400):
+    def photo_view(self, block, rep, shot="top", max_side=1400):
         """브라우저에서 모서리를 찍을 축소본. cv2 가 읽는 방향 그대로 다시 저장해 좌표가 맞는다."""
         import cv2
-        src = self.photo_path(block, rep)
+        src = self.photo_path(block, rep, shot)
         if not src:
             raise LookupError("이 장의 사진이 없습니다. 먼저 [사진] 으로 올리세요.")
         img = cv2.imread(src)
@@ -405,33 +470,51 @@ class SweepService:
         ok, buf = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 88])
         return buf.tobytes(), {"scale": s, "w": w, "h": h}
 
-    def analyze(self, block, rep, corners):
+    def analyze(self, block, rep, corners, shot="top"):
         st = self.state()
         if st is None:
             raise LookupError("세션이 없습니다")
+        shot = self._shot(shot)
         pr = self._print(st, block, rep)
         if not pr.get("run"):
             raise LookupError("먼저 [끝] 을 눌러 런을 연결하세요")
-        src = self.photo_path(block, rep)
+        src = self.photo_path(block, rep, shot)
         if not src:
-            raise LookupError("이 장의 사진이 없습니다")
+            raise LookupError("이 장의 사진이 없습니다" if shot == "top" else "이 장의 5분 뒤 사진이 없습니다")
         if len(corners) != 4:
             raise ValueError("모서리 4개가 필요합니다")
         cstr = ";".join(f"{float(x):.1f},{float(y):.1f}" for x, y in corners)
         cmd = [sys.executable, os.path.join(self.cubemars, "scripts", "photo_extrusion_map.py"),
                src, "--run", pr["run"], "--runs-dir", self.runs_dir, "--corners", cstr,
-               "--no-show", "--tag", f"rep={rep},block={block}"]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-        stem = os.path.splitext(src)[0]
-        if r.returncode != 0 or not os.path.exists(stem + "_extrusion.json"):
-            raise RuntimeError("분석 실패: " + (r.stderr or r.stdout)[-600:])
-        with open(stem + "_extrusion.json", encoding="utf-8") as f:
-            j = json.load(f)
+               "--no-show", "--tag", f"rep={rep},block={block},shot={shot}"]
+        cmd += W.analysis_args(st, block, int(rep))
+        slot = (block, int(rep), shot)
+        with self.lock:
+            if slot in self.busy:
+                raise LookupError("이 사진은 이미 분석 중입니다")
+            self.busy.add(slot)
+        try:
+            before = _sha1(src)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            stem = os.path.splitext(src)[0]
+            if r.returncode != 0 or not os.path.exists(stem + "_extrusion.json"):
+                out = (r.stdout or "") + (r.stderr or "")
+                msg = next((ln for ln in out.splitlines() if ln.startswith("⛔")), None)
+                raise RuntimeError("분석 실패: " + (msg or out[-600:]))
+            if not os.path.exists(src) or _sha1(src) != before:   # 막았지만 혹시 (다른 경로로 바뀜)
+                raise RuntimeError("분석하는 동안 사진이 바뀌었습니다. 다시 [분석] 하세요.")
+        finally:
+            with self.lock:
+                self.busy.discard(slot)
+        with open(stem + "_extrusion.json", encoding="utf-8") as fh:
+            j = json.load(fh)
         m = j.get("metrics", {})
         keys = ("fill_pct", "over_pct", "under_pct", "asym_spread_mm", "elongation_rel",
-                "offset_along_mm", "dev_along_pct", "dev_across_pct")
+                "offset_along_mm", "dev_along_pct", "dev_across_pct", "bead_w_mean_mm",
+                "bead_aniso_mm", "bead_w_downup_mm", "bead_n_deg")
         rel = os.path.relpath(stem + "_extrusion.png", st["session_dir"])
-        return {"metrics": {k: m.get(k) for k in keys}, "overlay": rel,
+        return {"metrics": {k: m.get(k) for k in keys}, "overlay": rel, "kind": j.get("kind"),
+                "plate_source": j.get("plate_source"),
                 "segmentation": j.get("segmentation"), "downhill": j.get("downhill")}
 
     # ── 보고서 ──
@@ -474,11 +557,22 @@ class SweepService:
         return p
 
 
+def _sha1(path):
+    import hashlib
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def meta(lan_url=""):
     return {
         "sections_before": [{"title": t, "checks": cs, "fields": fs} for t, cs, fs in W.SECTIONS_BEFORE],
         "sections_after": [{"title": t, "checks": cs, "fields": fs} for t, cs, fs in W.SECTIONS_AFTER],
-        "plan": [{"key": k, "day": d, "title": t, "angle": a, "reps": r} for k, d, t, a, r in W.PLAN],
+        "plan": [{"key": k, "day": d, "title": t, "angle": a, "reps": r,
+                  "kinds": [W.print_kind(r, i) for i in range(1, r + 1)]} for k, d, t, a, r in W.PLAN],
+        "kind_label": W.KIND_LABEL,
         "steps": W.BLOCK_STEPS, "block_fields": W.BLOCK_FIELDS, "photo_rules": W.PHOTO_RULES,
         "lan_url": lan_url,
     }
@@ -552,7 +646,7 @@ def make_handler(svc, key, lan_url):
                     return self._send(200, {"state": st, "now": W.now_iso(),
                                             "report": svc.report, "report_files": svc.report_files()})
                 if path == "/api/photo-view":
-                    data, info = svc.photo_view(q.get("block"), q.get("rep"))
+                    data, info = svc.photo_view(q.get("block"), q.get("rep"), q.get("shot"))
                     return self._send(200, data, "image/jpeg",
                                       {"X-Scale": f"{info['scale']:.6f}",
                                        "X-Orig": f"{info['w']}x{info['h']}"})
@@ -582,16 +676,20 @@ def make_handler(svc, key, lan_url):
                     raise ValueError("요청이 너무 큽니다")
                 raw = self.rfile.read(n) if n else b""
                 if path == "/api/photo":
-                    st, saved = svc.upload_photo(q.get("block"), q.get("rep"), raw,
-                                                 self.headers.get("Content-Type"))
-                    return self._ok(st, {"info": f"사진 저장: {os.path.basename(saved)}"})
+                    st, saved, moved = svc.upload_photo(q.get("block"), q.get("rep"), raw,
+                                                        self.headers.get("Content-Type"), q.get("shot"))
+                    msg = f"사진 저장: {os.path.basename(saved)}"
+                    if moved:
+                        msg += f" (옛 사진·분석 {len(moved)}개는 .old 로 비켜 둠, 분석은 다시)"
+                    return self._ok(st, {"info": msg})
                 body = json.loads(raw.decode("utf-8") or "{}")
                 if path == "/api/session":
                     return self._ok(svc.start_session())
                 if path == "/api/set":
                     return self._ok(svc.set_value(body["path"], body.get("value")))
                 if path == "/api/mix":
-                    return self._ok(svc.set_mix(body["day"]))
+                    st, extra = svc.set_mix(body["day"], body.get("time"))
+                    return self._ok(st, extra)
                 if path == "/api/print/start":
                     st, extra = svc.print_start(body["block"], body["rep"])
                     return self._ok(st, extra)
@@ -601,9 +699,12 @@ def make_handler(svc, key, lan_url):
                 if path == "/api/probe":
                     st, extra = svc.probe(body["block"])
                     return self._ok(st, extra)
+                if path == "/api/verify":
+                    st, extra = svc.verify(body["block"])
+                    return self._ok(st, extra)
                 if path == "/api/analyze":
                     return self._ok(None, {"result": svc.analyze(body["block"], body["rep"],
-                                                                 body["corners"])})
+                                                                 body["corners"], body.get("shot"))})
                 if path == "/api/report":
                     return self._ok(None, {"report": svc.start_report()})
                 if path == "/api/paper/set":
@@ -670,6 +771,8 @@ textarea{width:100%;min-height:90px;border:1px solid var(--line);border-radius:6
 .chip.done{background:#dff3e6;color:var(--ok)}
 .prog{height:8px;background:#eceae4;border-radius:4px;overflow:hidden;margin:4px 0 2px}
 .prog>div{height:100%;background:var(--blue)}
+.kind{font-size:12px;padding:1px 7px;border-radius:10px;background:#eceae4;color:var(--ink2)}
+.kind.outline{background:#f1e6f8;color:var(--violet);font-weight:600}
 </style></head><body>
 <header><div class="row"><h1>경사각 스윕</h1><span id="sess" class="muted"></span>
 <span style="flex:1"></span><button class="main" id="btnSession">세션 시작 / 이어하기</button></div>
@@ -723,23 +826,45 @@ function runText(p){
   const tr = p.track_mm!=null ? ` ${(+p.track_mm).toFixed(3)}mm` : '';
   return `<span class="${good?'ok':'bad'}">런 ${t} ${p.executed?'✓':'⚠실행 안 됨'}${tr} · ${p.material?'재료 ✓':'⚠재료 없음'}</span>`;
 }
+// 5분 뒤 사진: [끝] 시각 + 5분. 외곽선 원은 꼭, 채움은 선택.
+function hhmm(d){ return d.toTimeString().slice(0,5); }
+function due5(p, kind, base){
+  if(p.photo5) return `<span class="ok">✓ ${base}5.jpg</span>`;
+  if(!p.end) return `<span class="muted">${kind==='outline'?'(꼭)':'(선택)'}</span>`;
+  const due = new Date(new Date(p.end).getTime() + 5*60000);
+  return `<span data-due="${due.toISOString()}" class="${kind==='outline'?'':'muted'}"></span>`;
+}
+function tickDue(){
+  document.querySelectorAll('[data-due]').forEach(el=>{
+    const due = new Date(el.dataset.due), left = Math.ceil((due.getTime()-Date.now())/60000);
+    el.textContent = left>0 ? `⏱ ${hhmm(due)} (${left}분 남음)` : `⏱ 지금 찍기 (${hhmm(due)})`;
+    el.classList.toggle('bad', left<=0);
+  });
+}
 function block(b){
   const B = get(['blocks',b.key]) || {};
   let h=`<section class="block"><h2>${esc(b.title)}</h2>`;
   for(const [k,t] of META.steps) h += chk(['blocks',b.key,'steps',k], t);
   h += '<div class="row">';
-  for(const [k,l,w,u] of META.block_fields) h += fld(['blocks',b.key,k],l,w,u);
-  h += `<button data-act="probe" data-block="${b.key}">교정값 읽기</button></div>`;
+  for(const [k,l,w,u] of META.block_fields){
+    h += fld(['blocks',b.key,k],l,w,u);
+    if(k==='turn_deg') h += `<button data-act="probe" data-block="${b.key}">교정값 읽기</button>`;
+    if(k==='verify_tilt_deg') h += `<button data-act="verify" data-block="${b.key}">검증값 읽기</button>`;
+  }
+  h += '</div>';
   for(let i=1;i<=b.reps;i++){
     const p = (B.prints||[])[i-1] || {};
+    const kind = (b.kinds||[])[i-1] || 'fill';
     const st = p.start ? `${hm(p.start)}${p.elapsed_min!=null?` (+${Math.round(p.elapsed_min)}분)`:''}` : '';
-    const base = `${b.key}_${i}_top`;
-    h += `<div class="print row"><b>${i}장</b>
-      <button data-act="start" data-block="${b.key}" data-rep="${i}">시작</button><span>${st}</span>
-      <button data-act="end" data-block="${b.key}" data-rep="${i}">끝 (런 연결)</button>${runText(p)}
-      <button data-act="photo" data-block="${b.key}" data-rep="${i}">📷 사진</button>
+    const base = `${b.key}_${i}_top`, d = `data-block="${b.key}" data-rep="${i}"`;
+    h += `<div class="print row"><b>${i}장</b><span class="kind ${kind}">${esc(META.kind_label[kind]||kind)}</span>
+      <button data-act="start" ${d}>시작</button><span>${st}</span>
+      <button data-act="end" ${d}>끝 (런 연결)</button>${runText(p)}
+      <button data-act="photo" data-shot="top" ${d}>📷 바로</button>
       <span class="${p.photo?'ok':'muted'}">${p.photo?'✓ ':''}${base}.jpg</span>
-      <button data-act="analyze" data-block="${b.key}" data-rep="${i}">분석</button>
+      <button data-act="analyze" data-shot="top" ${d}>분석</button>
+      <button data-act="photo" data-shot="top5" ${d}>📷 5분 뒤</button>${due5(p, kind, base)}
+      ${p.photo5?`<button data-act="analyze" data-shot="top5" ${d}>분석 5분</button>`:''}
       <input class="note" data-fpath='${JSON.stringify(['blocks',b.key,'prints',i,'note'])}' value="${esc(p.note||'')}" placeholder="메모"></div>`;
   }
   return h + '</section>';
@@ -748,7 +873,7 @@ function render(){
   $('#sess').textContent = ST ? ST.session_dir.replace(/^.*experiment_records\//,'experiment_records/') : '세션 없음 — [세션 시작] 을 누르세요';
   let mix='';
   for(const d of ['1','2']){ const t = ST && ST.mix_time ? ST.mix_time[d] : null;
-    mix += `<span>${d}일차 배합 완료: <b>${t?hm(t)+' (경과 '+minutesSince(t)+'분)':'—'}</b></span> <button data-act="mix" data-day="${d}">지금으로</button>&nbsp;&nbsp;`; }
+    mix += `<span>${d}일차 배합 완료: <b>${t?hm(t)+' (경과 '+minutesSince(t)+'분)':'—'}</b></span> <button data-act="mix" data-day="${d}">지금으로</button> <button data-act="mixat" data-day="${d}">시각 입력</button>&nbsp;&nbsp;`; }
   $('#mixrow').innerHTML = mix;
   // 입력 중인 칸은 덮지 않는다
   const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.fpath : null;
@@ -762,6 +887,7 @@ function render(){
   h += `<section><h2>메모 (자동 저장)</h2><textarea data-fpath='["memo"]'>${esc(ST?ST.memo:'')}</textarea></section>`;
   $('#app').innerHTML = h;
   if(focused){ const el=document.querySelector(`[data-fpath='${focused}']`); if(el){ el.value=keep; el.focus(); } }
+  tickDue();
   renderReport();
 }
 let LAST = {report:null, files:[]};
@@ -796,34 +922,38 @@ document.addEventListener('input', e=>{
 });
 document.addEventListener('click', async e=>{
   const b=e.target.closest('button'); if(!b) return;
-  const a=b.dataset.act, blk=b.dataset.block, rep=b.dataset.rep;
+  const a=b.dataset.act, blk=b.dataset.block, rep=b.dataset.rep, shot=b.dataset.shot||'top';
   try{
     if(b.id==='btnSession'){ if(ST && !confirm('지금 세션: '+ST.session_dir+'\n\n오늘 날짜 폴더로 시작(있으면 이어하기)할까요?\n2일차라면 [취소] 하고 그대로 쓰세요.')) return; await api('/api/session',{}); }
     else if(a==='mix'){ const cur=ST&&ST.mix_time?ST.mix_time[b.dataset.day]:null; if(cur && !confirm(b.dataset.day+'일차 배합 시각 '+hm(cur)+' 을 지금으로 바꿀까요?')) return; await api('/api/mix',{day:b.dataset.day}); }
+    else if(a==='mixat'){ const v=prompt(b.dataset.day+'일차 배합 완료 시각 (예: 09:40, 다른 날이면 2026-11-06 09:40)'); if(!v) return; await api('/api/mix',{day:b.dataset.day, time:v}); }
     else if(a==='start'){ const p=ST.blocks[blk].prints[rep-1]; if(p.start && !confirm('이미 시작 시각이 있습니다. 덮어쓸까요?')) return; await api('/api/print/start',{block:blk,rep:+rep}); }
     else if(a==='end'){ await api('/api/print/end',{block:blk,rep:+rep}); }
     else if(a==='probe'){ await api('/api/probe',{block:blk}); }
-    else if(a==='photo'){ pickPhoto(blk, rep); }
-    else if(a==='analyze'){ openAnalyze(blk, +rep); }
+    else if(a==='verify'){ await api('/api/verify',{block:blk}); }
+    else if(a==='photo'){ const p=ST.blocks[blk].prints[rep-1], had=shot==='top5'?p.photo5:p.photo;
+      if(had && !confirm('이 칸에 이미 사진이 있습니다. 새로 올리면 옛 사진과 분석은 .old 로 비켜 두고 분석을 다시 해야 합니다. 계속할까요?')) return;
+      pickPhoto(blk, rep, shot); }
+    else if(a==='analyze'){ openAnalyze(blk, +rep, shot); }
     else if(a==='report'){ const j=await api('/api/report',{}); LAST.report=j.report; renderReport(); }
   }catch(_){}
 });
-function pickPhoto(blk, rep){
+function pickPhoto(blk, rep, shot){
   const inp=document.createElement('input'); inp.type='file'; inp.accept='image/*'; inp.capture='environment';
   inp.onchange=async ()=>{ const f=inp.files[0]; if(!f) return; toast('올리는 중…');
-    try{ await api(`/api/photo?block=${blk}&rep=${rep}`, f, f.type || 'image/jpeg'); }catch(_){} };
+    try{ await api(`/api/photo?block=${blk}&rep=${rep}&shot=${shot}`, f, f.type || 'image/jpeg'); }catch(_){} };
   inp.click();
 }
 // ── 분석: 사진 위에서 모서리 4개 탭 ──
 const CN=['좌앞','우앞','우뒤','좌뒤'];
-async function openAnalyze(blk, rep){
-  const r = await fetch(`/api/photo-view?block=${blk}&rep=${rep}&k=${K}`);
+async function openAnalyze(blk, rep, shot){
+  const r = await fetch(`/api/photo-view?block=${blk}&rep=${rep}&shot=${shot}&k=${K}`);
   if(!r.ok){ const j=await r.json().catch(()=>({})); toast(j.error||'사진 없음', true); return; }
   const scale = parseFloat(r.headers.get('X-Scale')||'1');
   const blob = await r.blob(); const img = new Image(); img.src = URL.createObjectURL(blob);
   await img.decode();
   const pts=[];
-  $('#mbox').innerHTML = `<div class="row"><b>${blk} ${rep}장 분석</b><span id="mhint" class="muted"></span><span style="flex:1"></span>
+  $('#mbox').innerHTML = `<div class="row"><b>${blk} ${rep}장 분석${shot==='top5'?' (5분 뒤)':''}</b><span id="mhint" class="muted"></span><span style="flex:1"></span>
     <button id="mundo">하나 취소</button><button class="main" id="mgo" disabled>분석</button><button id="mclose">닫기</button></div>
     <canvas id="mc"></canvas><div id="mres"></div>`;
   $('#modal').style.display='block';
@@ -835,16 +965,21 @@ async function openAnalyze(blk, rep){
     $('#mhint').textContent = pts.length<4 ? `  판 모서리를 탭: ${CN[pts.length]} (${pts.length+1}/4)` : '  모서리 4개 완료';
     $('#mgo').disabled = pts.length!==4; }
   draw();
+  // 그림은 테두리 안쪽(content box)에 그려진다: 테두리를 빼고 나눈다 (안 빼면 사진 축척이 휴대폰에서 +0.5%)
   c.onclick = ev=>{ if(pts.length>=4) return; const rc=c.getBoundingClientRect();
-    pts.push([(ev.clientX-rc.left)*c.width/rc.width, (ev.clientY-rc.top)*c.height/rc.height]); draw(); };
+    pts.push([(ev.clientX-rc.left-c.clientLeft)*c.width/c.clientWidth, (ev.clientY-rc.top-c.clientTop)*c.height/c.clientHeight]); draw(); };
   $('#mundo').onclick=()=>{ pts.pop(); draw(); };
   $('#mclose').onclick=()=>{ $('#modal').style.display='none'; };
   $('#mgo').onclick=async ()=>{ $('#mres').innerHTML='<p class="muted">분석 중… (10~30초)</p>';
-    try{ const j = await api('/api/analyze',{block:blk, rep:rep, corners: pts.map(p=>[p[0]/scale, p[1]/scale])});
+    try{ const j = await api('/api/analyze',{block:blk, rep:rep, shot:shot, corners: pts.map(p=>[p[0]/scale, p[1]/scale])});
       const m=j.result.metrics, f=(v,d)=>v==null?'-':(+v).toFixed(d);
-      $('#mres').innerHTML = `<p>채움 <b>${f(m.fill_pct,1)}%</b> · 과압출 <b>${f(m.over_pct,1)}%</b> · 부족 <b>${f(m.under_pct,1)}%</b> ·
-        아래-위 퍼짐 <b>${f(m.asym_spread_mm,2)} mm</b> · 늘어남 <b>${f(m.elongation_rel,3)}</b> · 위치 오차 ${f(m.offset_along_mm,2)} mm
-        <span class="muted">(채널 ${esc(j.result.segmentation.channel)}, 분리도 ${f(j.result.segmentation.eta,2)}${j.result.segmentation.eta<0.5?' ⚠ 낮음 — 겹친 그림 확인':''})</span></p>
+      const main = j.result.kind==='outline'
+        ? `비드 폭 평균 <b>${f(m.bead_w_mean_mm,2)} mm</b> · 이방성(가로로 놓인 비드 − 경사 따라 놓인 비드) <b>${f(m.bead_aniso_mm,2)} mm</b> ·
+           아래−위 <b>${f(m.bead_w_downup_mm,2)} mm</b> · 위치 오차 ${f(m.offset_along_mm,2)} mm <span class="muted">(쓴 각도 ${f(m.bead_n_deg,0)}°)</span>`
+        : `채움 <b>${f(m.fill_pct,1)}%</b> · 과압출 <b>${f(m.over_pct,1)}%</b> · 부족 <b>${f(m.under_pct,1)}%</b> ·
+           아래-위 퍼짐 <b>${f(m.asym_spread_mm,2)} mm</b> · 늘어남 <b>${f(m.elongation_rel,3)}</b> · 위치 오차 ${f(m.offset_along_mm,2)} mm`;
+      $('#mres').innerHTML = `<p>${main}
+        <span class="muted">(채널 ${esc(j.result.segmentation.channel)}, 분리도 ${f(j.result.segmentation.eta,2)}${j.result.segmentation.eta<0.5?' ⚠ 낮음 — 겹친 그림 확인':''}${j.result.plate_source==='measured'?'':' · ⚠ 판 실측 치수 없음 (A 칸) — 교시 크기로 폄'})</span></p>
         <p class="muted">초록=맞음 · 빨강=과압출 · 파랑=부족 · 노랑 화살표=경사 아래</p>
         <img class="fig" src="/files/${encodeURIComponent(j.result.overlay).replace(/%2F/g,'/')}?k=${K}&t=${Date.now()}">`;
     }catch(_){ $('#mres').innerHTML=''; } };
@@ -888,7 +1023,7 @@ document.addEventListener('input', e=>{ const el=e.target; if(!el.dataset.pmemo)
     const s = await (await fetch('/api/state?k='+K)).json(); ST = s.state; LAST={report:s.report, files:s.report_files};
   }
   $('#lan').textContent = '노트북·휴대폰에서: ' + META.lan_url;
-  render(); setInterval(refresh, 5000);
+  render(); setInterval(refresh, 5000); setInterval(tickDue, 15000);
   let t0 = location.hash==='#paper' ? 'paper' : 'sweep';
   if(!location.hash){ try{ t0=localStorage.getItem('sweepTab')||'sweep'; }catch(_){} }
   if(t0==='paper' && PAPER){ TAB='paper'; $('#app').style.display='none'; $('#paper').style.display=''; $('#mixrow').style.display='none';
