@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """경사각 스윕 현장 체크리스트 위젯 (2026-10-05).
 
-바탕화면 아이콘 [경사스윕 체크리스트] 로 연다. 원본 문서:
-~/experiment_records/paper_notes/20261001_angle_sweep_checklist.md (바탕화면에도 사본)
+바탕화면 아이콘 [경사스윕 체크리스트] 로 연다 (지금은 웹 sweep_web.py). 원본 문서:
+~/experiment_records/paper_notes/20261025_angle_sweep_checklist.md (안 B, 바탕화면에도 사본)
 
 하는 일:
   - 체크박스로 진행 상황 표시 (껐다 켜도 유지)
   - 인쇄마다 [시작] = 시각·배합 후 경과 시간 기록, [끝] = 방금 런을 run_logs 에서 찾아
     런 번호·실행 여부·추종오차·재료 태그를 붙인다 (재료가 비면 경고)
   - [교정값 읽기] = 활성 베드 설정에서 프로브 교정 결과(각도·잔차·회전)를 가져온다
+  - [검증값 읽기] = 교정 뒤에 한 번 더 돌린 [Bed Z 검증] 기록에서 평균·남은 기울기를 낸다
   - [분석] = 그 장의 사진을 photo_extrusion_map.py 로 연다
   - 기록은 실험 폴더 ~/experiment_records/<날짜>_angle_sweep/ 에 자동 저장
     (sweep_state.json, sweep_log.csv). 해수부 과제 원천자료라 지우지 말 것.
+
+계획 (안 B, 2026-10-25): 블록 = 쐐기 장착·교시·프로브 한 번. 날마다 0° → 높은 각 → 중간 각 → 끝 0°.
+블록마다 나선 채움 2장 + 외곽선 원 1장 (끝 0° 는 채움 1 + 외곽선 1). 사진은 끝난 직후, 외곽선 원은 5분 뒤도.
 
 ⚠️ 로봇을 움직이는 명령은 여기 없다. 로봇 동작은 런처 버튼으로만 한다 (Home Zero 차단,
    MoveIt 검사 같은 안전 검사가 런처에 있다). 이 창은 무엇을 누를지 안내하고 기록만 한다.
@@ -37,54 +41,97 @@ STATE_NAME = "sweep_state.json"
 LOG_NAME = "sweep_log.csv"
 MATERIAL_DEFAULT = "potato_2to8"
 
-# (키, 일차, 제목, 공칭 각도, 장 수)
+# (키, 일차, 제목, 공칭 각도, 장 수). 블록 = 쐐기 장착·교시·프로브 한 번.
+# 안 B (2026-10-25, 원고 v2 검증 A-1): 날마다 0° → 높은 각 → 중간 각 → 끝 0°. 각도가 두 날에 나뉘어
+# 날 안에서 비교되고, 0° 블록 넷이 날 차이·블록 사이 흔들림·시간 드리프트를 같이 잰다.
+# ⚠️ 옛 계획(1일 0·20·0, 2일 0·5·10·15·0)은 20° 가 1일차에만, 5~15° 가 2일차에만 있어 각도가 날·배합과
+#    섞였고, 각도마다 등록이 한 번뿐인데 3장을 독립 반복처럼 셌다.
 PLAN = [
-    ("d1_0", 1, "1일차 · 0° 본 인쇄 (유량·높이 정한 뒤)", 0, 3),
+    ("d1_0", 1, "1일차 · 0° (유량·높이 정한 뒤)", 0, 3),
     ("d1_20", 1, "1일차 · 20°", 20, 3),
-    ("d1_0r", 1, "1일차 · 0° 재측정 (수화 드리프트)", 0, 2),
-    ("d2_0", 2, "2일차 · 0° 기준 확인", 0, 1),
-    ("d2_5", 2, "2일차 · 5°", 5, 3),
-    ("d2_10", 2, "2일차 · 10°", 10, 3),
+    ("d1_10", 1, "1일차 · 10°", 10, 3),
+    ("d1_0r", 1, "1일차 · 끝 0° (쐐기·교시 다시)", 0, 2),
+    ("d2_0", 2, "2일차 · 0°", 0, 3),
     ("d2_15", 2, "2일차 · 15°", 15, 3),
-    ("d2_0r", 2, "2일차 · 0° 재측정 (수화 드리프트)", 0, 2),
+    ("d2_5", 2, "2일차 · 5°", 5, 3),
+    ("d2_0r", 2, "2일차 · 끝 0° (쐐기·교시 다시)", 0, 2),
 ]
+KIND_LABEL = {"fill": "나선 채움", "outline": "외곽선 원"}
 BLOCK_STEPS = [
-    ("wedge", "쐐기 교체·고정, 판 옆에 경사 아래 표시"),
-    ("teach", "[Bed Free ON] → [경사 2점 교시] (각도계 값 입력, 판 끝까지 짚기, 저장 y) → [Bed Free OFF]"),
-    ("probe", "[베드 평면 교정] 5지점 — 각 지점에서 반드시 내려가 종이가 걸릴 때 기록"),
-    ("approach", "[중간 위치 자동]"),
+    ("wedge", "쐐기 교체·고정 (경사 방향은 늘 같게), 판 옆에 경사 아래 표시 → 판 윗면에 폰 경사계 → [각도계] 칸"),
+    ("teach", "[Bed Free ON] → [경사 2점 교시] (각도계 값 입력, 앞 변은 늘 같은 물리 변, 판 끝까지 짚기, "
+              "저장 y) → [Bed Free OFF]"),
+    ("probe", "[베드 평면 교정] 5지점 — 각 지점에서 반드시 내려가 종이가 걸릴 때 기록 → [교정값 읽기]"),
+    ("verify", "[Bed Z 검증] 을 한 번 더 (5지점, 평면 맞춤 없이) → [검증값 읽기]. 평균 ±0.1 mm, 남은 기울기 "
+               "0.2° 안이면 통과. 넘으면 [베드 평면 교정] 부터 다시"),
+    ("approach", "[중간 위치 자동] → 노즐 홀더 옆면에 폰 경사계 → [노즐 각도계] 칸 (판에 수직이면 각도계 값과 같다)"),
+    ("camera", "카메라 거치대: 인쇄 중심의 판 법선 위 약 30 cm, 폰 뒷면 경사계가 각도계 값 ±1° → [카메라 각도계] 칸"),
     ("air", "공중 확인: [원 그리기] 시작 높이 10, 자동 압출 끄고 끝까지 도는지"),
 ]
 BLOCK_FIELDS = [("wedge_deg", "각도계", 6, "°"), ("probe_deg", "교정 각도", 7, "°"),
-                ("residual_mm", "잔차", 6, "mm"), ("turn_deg", "좌표 회전", 6, "°")]
-PRINT_KEYS = ("start", "elapsed_min", "run", "executed", "track_mm", "material",
-              "photo", "note")
+                ("residual_mm", "잔차", 6, "mm"), ("turn_deg", "좌표 회전", 6, "°"),
+                ("verify_mean_mm", "검증 평균", 6, "mm"), ("verify_tilt_deg", "검증 기울기", 6, "°"),
+                ("nozzle_deg", "노즐 각도계", 6, "°"), ("camera_deg", "카메라 각도계", 6, "°")]
+PRINT_KEYS = ("start", "elapsed_min", "end", "run", "executed", "track_mm", "material",
+              "photo", "photo_at", "photo5", "photo5_at", "note")
+# 사진: 끝난 직후(30 초 안)와 5분 뒤. 두 장의 차이가 회복 중 흐름·판 위 미끄럼이다 (검증 A-8).
+SHOTS = ("top", "top5")
+SHOT_FLAG = {"top": "photo", "top5": "photo5"}
+# [Bed Z 검증] 통과 기준 (검증 A-4). 평면 기울기 1° 오차면 가장자리 높이가 ±0.44 mm 어긋난다.
+VERIFY_MEAN_OK_MM = 0.1
+VERIFY_TILT_OK_DEG = 0.2
+# [베드 평면 교정] 도 끝에 같은 기록 파일을 남긴다 (맞추기 전 값). 교정 시각 직후 이 초 안의 파일은
+# 그 교정 자체의 기록이라 검증으로 치지 않는다.
+VERIFY_MIN_GAP_S = 20
+
+
+def print_kind(reps, rep):
+    """블록의 rep 번째 장(1부터)이 무엇인지: 마지막 장 = 외곽선 원, 나머지 = 나선 채움."""
+    return "outline" if int(rep) == int(reps) else "fill"
+
+def _mix_section(day):
+    """일차마다 따로 적는 배합 칸 (⚠️ 한 벌이면 2일차 값이 1일차를 덮는다, 검증 A-14)."""
+    d = f"_d{day}"
+    return (f"B{day}. {day}일차 배합 (분말 : 물 = 2 : 8 무게비, 그날 새로)", [
+        (f"mix.moisture{d}", "수분 시료 약 5 g × 3개를 덜자마자 달아 '젖은 무게' 칸에 (105 °C 건조는 나중에)"),
+        # 보관 방법이 하루 중 바뀌면 시작·끝 0° 차이(수화 드리프트)에 보관 효과가 섞인다.
+        (f"mix.store{d}", "지퍼백에 담아 공기 빼고 실온 보관 (그날 내내 같은 방법)"),
+        (f"mix.rest{d}", "약 30분 휴지 (그동안 C·D 진행) → 첫 블록 직전 슬럼프 시험 → '시작' 칸"),
+        (f"mix.purge{d}", "배럴 퍼지 후 충전: 지퍼백 모서리 잘라 짜 넣기 (기포 최소화)"),
+    ], [
+        (f"powder_g{d}", "분말", 6, "g"), (f"water_g{d}", "물", 6, "g"),
+        (f"mix_method{d}", "혼합 방법·시간", 16, ""), (f"room_c{d}", "실온", 5, "°C"),
+        (f"paste_c{d}", "페이스트 온도", 5, "°C"),
+        # 보고서가 밀도 = 무게 / 10 mL 로 쓴다 -> 빈 시린지 무게를 뺀 **페이스트만의** 무게.
+        (f"density{d}_1", "10 mL 페이스트 무게(빈 시린지 뺀 값) ①", 6, "g"),
+        (f"density{d}_2", "②", 6, "g"), (f"density{d}_3", "③", 6, "g"),
+        # 슬럼프: 원통에 가득 채워 위를 고르고 똑바로 들어 30 초 뒤 가운데 높이 (보고서가 항복응력으로 바꾼다).
+        (f"slump_start{d}", "슬럼프 뒤 높이: 시작", 6, "mm"), (f"slump_end{d}", "끝", 6, "mm"),
+        (f"moist_wet{d}_1", "수분 시료 젖은 무게 ①", 6, "g"), (f"moist_wet{d}_2", "②", 6, "g"),
+        (f"moist_wet{d}_3", "③", 6, "g"),
+        (f"moist_dry{d}_1", "건조 후 ①", 6, "g"), (f"moist_dry{d}_2", "②", 6, "g"),
+        (f"moist_dry{d}_3", "③", 6, "g"),
+    ])
+
 
 # (섹션 제목, [(체크 키, 문구)], [(입력 키, 라벨, 폭, 단위)])
 SECTIONS_BEFORE = [
     ("A. 세션 전 측정 (로봇 없이 30분 · 논문 Table 1)", [
         ("prep.labels", "사진: 감자 분말 포장(제품명·제조사·원료), J1·J2 모터 라벨"),
+        ("prep.camera", "카메라 거치대: 폰을 판 법선 방향으로 고정할 수 있게. 폰 경사계 앱 (카메라 앱 수평계 말고)"),
+        ("prep.slump", "슬럼프 원통 (높이 약 100 mm 관, 안지름 50 mm 안팎), 자, 매끈한 판"),
     ], [
         ("nozzle_mm", "노즐 구멍 지름", 6, "mm"), ("barrel_mm", "배럴 안지름", 6, "mm"),
         ("pitch_mm", "리드 피치", 6, "mm/rev"), ("product", "분말 제품명", 18, ""),
+        # 사진을 펼 때 쓴다. 교시된 판 크기로 펴면 세션마다 축척이 3~4% 달라진다 (검증 A-5).
+        ("plate_w_mm", "판 실측 가로(좌→우)", 6, "mm"), ("plate_h_mm", "세로(앞→뒤)", 6, "mm"),
         ("wedge_0", "쐐기 0°", 5, "°"), ("wedge_5", "쐐기 5°", 5, "°"),
         ("wedge_10", "쐐기 10°", 5, "°"), ("wedge_15", "쐐기 15°", 5, "°"),
         ("wedge_20", "쐐기 20°", 5, "°"),
+        ("slump_h0_mm", "슬럼프 원통 높이", 6, "mm"), ("slump_d_mm", "원통 안지름", 6, "mm"),
     ]),
-    ("B. 배합 (분말 : 물 = 2 : 8 무게비) — 일차마다 새로", [
-        ("mix.moisture", "수분 시료 약 5 g × 3개 덜어두기 (105 °C 건조는 나중에)"),
-        # 보관 방법이 하루 중 바뀌면 시작·끝 0° 차이(수화 드리프트)에 보관 효과가 섞인다.
-        ("mix.store", "지퍼백에 담아 공기 빼고 실온 보관 (그날 내내 같은 방법)"),
-        ("mix.rest", "약 30분 휴지 후 첫 인쇄 (그동안 C·D 진행)"),
-        ("mix.purge", "배럴 퍼지 후 충전: 지퍼백 모서리 잘라 짜 넣기 (기포 최소화)"),
-    ], [
-        ("powder_g", "분말", 6, "g"), ("water_g", "물", 6, "g"),
-        ("mix_method", "혼합 방법·시간", 16, ""), ("room_c", "실온", 5, "°C"),
-        ("paste_c", "페이스트 온도", 5, "°C"),
-        # 보고서가 밀도 = 무게 / 10 mL 로 쓴다 -> 빈 시린지 무게를 뺀 **페이스트만의** 무게.
-        ("density_1", "10 mL 페이스트 무게(빈 시린지 뺀 값) ①", 6, "g"),
-        ("density_2", "②", 6, "g"), ("density_3", "③", 6, "g"),
-    ]),
+    _mix_section(1),
+    _mix_section(2),
     ("C. 기동 (전원 켤 때마다 · 꺼졌다 켜지면 교시 전부 다시)", [
         ("boot.zero", "영점 자세 맞추기 (표시 기준)"),
         ("boot.robot", "[Robot Launch] → 90초 안에 [Confirm]"),
@@ -96,10 +143,11 @@ SECTIONS_BEFORE = [
         ("verify.material", "[원 그리기] 재료 칸에 potato_2to8 → 외곽선 원 1장 → 아래 [끝] 에서 재료 ✓"),
         ("verify.photo", "그 사진을 바로 분석 → 겹친 그림이 맞는지 (반사로 안 갈리면 조명부터)"),
     ], []),
-    ("E. 0° 첫 회: 유량·높이 정하기 (정한 값은 끝까지 안 바꾼다)", [
+    ("E. 1일차 0° 첫 블록 전: 유량·높이 정하기 (정한 값은 이틀 내내 안 바꾼다)", [
         ("rate.prime", "[Extruder 키보드] → 로 프라이밍, 노즐 끝까지 채우기"),
-        ("rate.tune", "시험 인쇄 반복: 비드 폭 = 선 간격 W 가 될 때까지 rate, 눌리지도 끊기지도 않는 높이 H"),
-        ("rate.single", "확정값으로 외곽선만 원 1장 + 위 사진 (단일 비드 폭 → 선 퍼짐비)"),
+        ("rate.tune", "시험 인쇄 반복: 비드 폭 = 선 간격 W 가 될 때까지 rate, 눌리지도 끊기지도 않는 높이 H "
+                      "(이 판들은 본 데이터가 아니다)"),
+        ("rate.fix", "정한 값을 아래 칸에 적는다. 2일차도 같은 값"),
     ], [
         ("rate", "rate", 6, "steps/s"), ("hover", "높이 H", 5, "mm"),
         ("line_w", "선 간격 W", 5, "mm"), ("radius", "반지름 R", 5, "mm"),
@@ -108,18 +156,23 @@ SECTIONS_BEFORE = [
 ]
 SECTIONS_AFTER = [
     ("끝나면", [
-        ("end.repeat0", "0° 재측정까지 했다 (처음 0° 와 비교 = 드리프트)"),
-        ("end.moisture", "수분 시료 건조 시작 (105 °C, 항량까지)"),
-        ("end.photos", "사진 전부 photos/ 폴더로 (이름은 각 줄에 적힌 대로)"),
-        ("end.report", "아래 [보고서 만들기] → report/ 폴더의 report.md 확인 (논문 표·그림·통계)"),
+        ("end.d1", "1일차 끝: 끝 0° 블록 → 끝 슬럼프 시험 → 수분 시료 건조 시작 (105 °C, 항량까지)"),
+        ("end.d2", "2일차 끝: 끝 0° 블록 → 끝 슬럼프 시험 → 수분 시료 건조 시작"),
+        ("end.dry", "건조가 끝나면 마른 무게를 그날 배합 칸에"),
+        ("end.photos", "장마다 사진 [바로] 가 있고, 외곽선 원은 사진 [5분 뒤] 도 있다"),
+        ("end.reclick", "0° 블록 사진 6장은 모서리를 다시 찍어 한 번 더 [분석] (측정 반복성. 덮어쓰지 않고 쌓인다)"),
+        ("end.report", "아래 [보고서 만들기] → report/ 폴더의 report.md 확인 (블록 모형·잡음·표·그림)"),
         ("end.claude", "Claude에게: \"스윕 끝났어, 정리해줘\" (FINDINGS·원고 빈칸 채우기)"),
     ], []),
 ]
 PHOTO_RULES = (
     "사진 규칙\n"
     "  ⚠️ 판 모서리 4개가 전부 보여야 한다 (분석 도구가 이 네 점으로 사진을 편다)\n"
-    "  · 카메라를 판 면에 수직으로 (경사 판이면 카메라도 기울인다)\n"
+    "  · 카메라는 거치대에 고정: 인쇄 중심의 판 법선 위 약 30 cm, 폰 뒷면 경사계가 판 각도 ±1°.\n"
+    "    손으로 비스듬히 찍으면 비드 높이만큼 한쪽으로 밀려 보인다 (20° 판을 수평으로 찍으면 0.55 mm)\n"
+    "  · 사진 [바로] 는 인쇄가 끝나고 30 초 안에. 외곽선 원은 판을 그대로 두고 사진 [5분 뒤] 까지 찍고 닦는다\n"
     "  · 퍼진 빛, 반사가 카메라로 안 들어오는 각도. 판 위에 종이 깔지 말 것\n"
+    "  · 같은 칸에 다시 올리면 옛 사진과 그 분석은 지우지 않고 .old 로 비켜 둔다 (분석은 다시)\n"
     "  · 자와 경사 아래 표시를 같이 두면 검산에 좋다\n\n"
     "문제가 생기면\n"
     "  · 압출이 안 멈춤 → [Extruder GUI] 정지 / [Extruder 키보드] 스페이스, 안 되면 노드 종료\n"
@@ -137,16 +190,19 @@ def now_iso():
     return datetime.now().isoformat(timespec="seconds")
 
 
+def new_print():
+    p = {k: None for k in PRINT_KEYS}
+    p.update(photo=False, photo5=False, note="")
+    return p
+
+
 def new_state(session_dir):
     blocks = {}
     for key, _day, _title, _ang, reps in PLAN:
         blocks[key] = {"steps": {k: False for k, _ in BLOCK_STEPS},
                        **{k: "" for k, *_ in BLOCK_FIELDS},
-                       "prints": [{k: None for k in PRINT_KEYS} for _ in range(reps)]}
-        for p in blocks[key]["prints"]:
-            p["photo"] = False
-            p["note"] = ""
-    return {"version": 1, "session_dir": session_dir, "created": now_iso(),
+                       "prints": [new_print() for _ in range(reps)]}
+    return {"version": 2, "session_dir": session_dir, "created": now_iso(),
             "mix_time": {"1": None, "2": None}, "fields": {}, "checks": {},
             "blocks": blocks, "memo": ""}
 
@@ -159,7 +215,21 @@ def load_state(session_dir):
     for k, v in base.items():
         st.setdefault(k, v)
     for key, blk in base["blocks"].items():
-        st["blocks"].setdefault(key, blk)
+        cur = st["blocks"].setdefault(key, blk)
+        if cur is blk:
+            continue
+        # 블록은 있는데 계획이 늘어난 경우: 새 단계·칸·장을 채운다 (있는 값은 그대로)
+        for k, v in blk["steps"].items():
+            cur.setdefault("steps", {}).setdefault(k, v)
+        for k, *_ in BLOCK_FIELDS:
+            cur.setdefault(k, "")
+        prints = cur.setdefault("prints", [])
+        for i, p in enumerate(blk["prints"]):
+            if i < len(prints):
+                for k, v in p.items():
+                    prints[i].setdefault(k, v)
+            else:
+                prints.append(p)
     return st
 
 
@@ -273,36 +343,65 @@ def run_used_elsewhere(st, run, block, rep):
     return None
 
 
-def photo_base(key, rep):
-    return f"{key}_{rep}_top"
+def photo_base(key, rep, shot="top"):
+    return f"{key}_{rep}_{shot}"
 
 
-def find_photo(session_dir, key, rep):
-    base = photo_base(key, rep)
+def find_photo(session_dir, key, rep, shot="top"):
+    base = photo_base(key, rep, shot)
     for p in sorted(glob.glob(os.path.join(session_dir, "photos", base + ".*"))):
         if os.path.splitext(p)[1].lower() in (".jpg", ".jpeg", ".png"):
             return p
     return None
 
 
+def retire_photo(session_dir, key, rep, shot="top"):
+    """같은 칸에 사진을 다시 올리기 전에: 옛 사진과 그 분석 파일을 지우지 않고 '.oldN' 으로 비켜 둔다.
+
+    ⚠️ (2026-10-25, 검증 A-8) 전에는 같은 확장자면 백업 없이 덮어썼다. 분석(_extrusion.json)도
+       옛 사진의 모서리 좌표를 들고 남아, 새 사진과 짝이 안 맞는 지표가 보고서에 들어갈 수 있었다.
+    """
+    base = os.path.join(session_dir, "photos", photo_base(key, rep, shot))
+    olds = glob.glob(glob.escape(base) + ".*") + glob.glob(glob.escape(base) + "_*")
+    olds = [p for p in olds if not re.search(r"\.old\d+$", p)]
+    if not olds:
+        return []
+    n = 1
+    while any(os.path.exists(f"{p}.old{n}") for p in olds):
+        n += 1
+    moved = []
+    for p in sorted(olds):
+        os.replace(p, f"{p}.old{n}")
+        moved.append(f"{p}.old{n}")
+    return moved
+
+
 def export_csv(st, path):
-    plan = {k: (day, ang) for k, day, _t, ang, _r in PLAN}
+    plan = {k: (day, ang, reps) for k, day, _t, ang, reps in PLAN}
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["block", "day", "angle_nominal", "wedge_deg", "probe_deg",
-                    "residual_mm", "turn_deg", "rep", "start", "elapsed_min", "run",
-                    "executed", "track_mean_mm", "material", "photo_file",
-                    "photo_taken", "note"])
+        w.writerow(["block", "day", "angle_nominal", "kind_plan", "wedge_deg", "probe_deg",
+                    "residual_mm", "turn_deg", "verify_mean_mm", "verify_tilt_deg", "nozzle_deg",
+                    "camera_deg", "rep", "start", "elapsed_min", "end", "run", "executed",
+                    "track_mean_mm", "material", "photo_file", "photo_taken", "photo_at",
+                    "photo5_file", "photo5_taken", "photo5_at", "note"])
         for key, blk in st["blocks"].items():
-            day, ang = plan.get(key, ("", ""))
+            day, ang, reps = plan.get(key, ("", "", None))
             for i, p in enumerate(blk["prints"], start=1):
-                w.writerow([key, day, ang, blk.get("wedge_deg", ""), blk.get("probe_deg", ""),
-                            blk.get("residual_mm", ""), blk.get("turn_deg", ""), i,
-                            p.get("start") or "", "" if p.get("elapsed_min") is None else p["elapsed_min"],
-                            p.get("run") or "", "" if p.get("executed") is None else p["executed"],
+                w.writerow([key, day, ang, print_kind(reps, i) if reps else "",
+                            *(blk.get(k, "") for k in ("wedge_deg", "probe_deg", "residual_mm",
+                                                         "turn_deg", "verify_mean_mm",
+                                                         "verify_tilt_deg", "nozzle_deg",
+                                                         "camera_deg")),
+                            i, p.get("start") or "",
+                            "" if p.get("elapsed_min") is None else p["elapsed_min"],
+                            p.get("end") or "", p.get("run") or "",
+                            "" if p.get("executed") is None else p["executed"],
                             "" if p.get("track_mm") is None else p["track_mm"],
                             p.get("material") or "", photo_base(key, i) + ".jpg",
-                            bool(p.get("photo")), p.get("note") or ""])
+                            bool(p.get("photo")), p.get("photo_at") or "",
+                            photo_base(key, i, "top5") + ".jpg", bool(p.get("photo5")),
+                            p.get("photo5_at") or "", p.get("note") or ""])
 
 
 def read_probe_result(config_path=None):
@@ -319,6 +418,58 @@ def read_probe_result(config_path=None):
     return {"probe_deg": cal.get("tilt_deg"), "residual_mm": fit.get("residual_rms_mm"),
             "turn_deg": fit.get("frame_turn_deg"), "fit_at": fit.get("at"),
             "source": cal.get("tilt_source"), "config": config_path}
+
+
+def parse_verify_file(path):
+    """verify_bed_z.py 의 bed_z_verify_*.txt -> [(u, v, n)] mm (n = 종이가 걸린 높이)."""
+    pts = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            m = re.match(r"\S+\tu=([-\d.]+)\tv=([-\d.]+)\tn=([-+\d.]+)", line)
+            if m:
+                pts.append(tuple(float(x) for x in m.groups()))
+    return pts
+
+
+def verify_summary(pts):
+    """지점들 -> 평균 높이와 평면 맞춤의 남은 기울기 (기록 파일에는 지점만 있고 기울기는 없다)."""
+    import math
+    import numpy as np
+    a = np.array(pts, dtype=float)
+    out = {"verify_mean_mm": float(a[:, 2].mean()), "points": len(a)}
+    A = np.column_stack([a[:, 0], a[:, 1], np.ones(len(a))])
+    if len(a) >= 3 and np.linalg.matrix_rank(A) == 3:
+        coef, *_ = np.linalg.lstsq(A, a[:, 2], rcond=None)
+        out.update(tilt_u_deg=math.degrees(math.atan(coef[0])),
+                   tilt_v_deg=math.degrees(math.atan(coef[1])),
+                   verify_tilt_deg=math.degrees(math.atan(math.hypot(coef[0], coef[1]))),
+                   rms_mm=float(np.sqrt(np.mean((a[:, 2] - A @ coef) ** 2))))
+    return out
+
+
+def read_verify_result(after_iso=None, root=None, min_gap_s=VERIFY_MIN_GAP_S):
+    """[베드 평면 교정] 뒤에 돌린 [Bed Z 검증] 기록 중 가장 최근 것 -> 요약 (없으면 None)."""
+    root = root or RECORDS_ROOT
+    t0 = datetime.fromisoformat(after_iso).timestamp() + min_gap_s if after_iso else None
+    best = None
+    for p in glob.glob(os.path.join(root, "bed_z_verify_*.txt")):
+        m = re.search(r"bed_z_verify_(\d{8}_\d{6})\.txt$", p)
+        if not m:
+            continue
+        ts = datetime.strptime(m.group(1), "%Y%m%d_%H%M%S").timestamp()
+        if (t0 is None or ts >= t0) and (best is None or ts > best[0]):
+            best = (ts, p)
+    if best is None:
+        return None
+    pts = parse_verify_file(best[1])
+    if not pts:
+        raise ValueError(f"검증 기록에 지점이 없습니다: {best[1]}")
+    out = verify_summary(pts)
+    out.update(file=best[1], at=datetime.fromtimestamp(best[0]).isoformat(timespec="seconds"))
+    out["ok"] = (abs(out["verify_mean_mm"]) <= VERIFY_MEAN_OK_MM
+                 and out.get("verify_tilt_deg") is not None
+                 and out["verify_tilt_deg"] <= VERIFY_TILT_OK_DEG)
+    return out
 
 
 # ─────────────────────────── 화면 ───────────────────────────
@@ -539,10 +690,12 @@ def make_app():
                     f, lambda s=skey: bool(blk and blk["steps"].get(s)),
                     lambda v, s=skey: self.st["blocks"][key]["steps"].__setitem__(s, v), text)
                 cb.pack(anchor="w")
-            row = tk.Frame(f)
-            row.pack(anchor="w", pady=(2, 4))
             evars = {}
-            for fkey, label, width, unit in BLOCK_FIELDS:
+            row = None
+            for j, (fkey, label, width, unit) in enumerate(BLOCK_FIELDS):
+                if j % 4 == 0:
+                    row = tk.Frame(f)
+                    row.pack(anchor="w", pady=(2, 2))
                 tk.Label(row, text=label).pack(side="left")
                 e, var = self._entry(
                     row, lambda k=fkey: (blk or {}).get(k, ""),
@@ -550,18 +703,25 @@ def make_app():
                 e.pack(side="left", padx=(2, 1))
                 tk.Label(row, text=unit, fg="#777").pack(side="left", padx=(0, 8))
                 evars[fkey] = var
-            tk.Button(row, text="교정값 읽기", command=lambda: self._read_probe(key, evars)
-                      ).pack(side="left", padx=6)
+                if fkey == "turn_deg":
+                    tk.Button(row, text="교정값 읽기", command=lambda: self._read_probe(key, evars)
+                              ).pack(side="left", padx=6)
+                elif fkey == "verify_tilt_deg":
+                    tk.Button(row, text="검증값 읽기", command=lambda: self._read_verify(key, evars)
+                              ).pack(side="left", padx=6)
             for i in range(reps):
-                self._print_row(f, key, day, i)
+                self._print_row(f, key, day, i, reps)
 
-        def _print_row(self, parent, key, day, i):
+        def _print_row(self, parent, key, day, i, reps):
             st = self.st
             rep = i + 1
-            p = (st["blocks"][key]["prints"][i] if st else {k: None for k in PRINT_KEYS})
+            p = (st["blocks"][key]["prints"][i] if st else new_print())
+            kind = print_kind(reps, rep)
             row = tk.Frame(parent)
             row.pack(anchor="w", pady=1)
             tk.Label(row, text=f"{rep}장", width=4, font=("sans", 10, "bold")).pack(side="left")
+            tk.Label(row, text=KIND_LABEL[kind], width=8, anchor="w",
+                     fg="#7d3c98" if kind == "outline" else "#555").pack(side="left")
             start_lbl = tk.Label(row, text="", width=13, anchor="w")
             run_lbl = tk.Label(row, text="", width=40, anchor="w")
 
@@ -617,6 +777,7 @@ def make_app():
                                            "이 장의 인쇄가 끝났는지 확인하세요.")
                     return
                 p.update({k: info[k] for k in ("run", "executed", "track_mm", "material")})
+                p["end"] = now_iso()
                 show()
                 self._schedule_save()
                 if not info.get("material"):
@@ -654,6 +815,10 @@ def make_app():
             cb.pack(side="left")
             tk.Label(row, text=f"{photo_base(key, rep)}.jpg", fg="#777",
                      font=("sans", 8)).pack(side="left")
+            cb, _ = self._bool(row, lambda: p.get("photo5"),
+                               lambda v: p.__setitem__("photo5", v),
+                               "5분 뒤" + (" (꼭)" if kind == "outline" else ""))
+            cb.pack(side="left")
             tk.Button(row, text="분석", command=press_analyze).pack(side="left", padx=4)
             e, _ = self._entry(row, lambda: p.get("note"),
                                lambda v: p.__setitem__("note", v), 12)
@@ -713,6 +878,26 @@ def make_app():
                     evars[k].set(f"{float(r[k]):.3f}")
             self.status.config(text=f"교정값 읽음 ({r.get('fit_at') or '시각 없음'}) ← "
                                     f"{os.path.basename(r['config'])}", fg="#1e8449")
+
+        def _read_verify(self, key, evars):
+            if not self._need_session():
+                return
+            try:
+                fit_at = read_probe_result().get("fit_at")
+                r = read_verify_result(fit_at) if fit_at else None
+            except Exception as exc:                   # noqa: BLE001
+                messagebox.showerror("읽기 실패", str(exc))
+                return
+            if r is None:
+                messagebox.showinfo("검증 기록 없음", "[베드 평면 교정] 뒤에 돌린 [Bed Z 검증] 기록이 없습니다.\n"
+                                                    "[Bed Z 검증] 을 5지점 돌린 뒤 다시 누르세요.")
+                return
+            evars["verify_mean_mm"].set(f"{r['verify_mean_mm']:+.3f}")
+            if r.get("verify_tilt_deg") is not None:
+                evars["verify_tilt_deg"].set(f"{r['verify_tilt_deg']:.3f}")
+            self.status.config(text=f"검증값 읽음 ({r['at']}) " + ("통과" if r["ok"] else
+                                    "⚠ 기준 밖 — [베드 평면 교정] 부터 다시"),
+                               fg="#1e8449" if r["ok"] else "#c0392b")
 
         def _make_report(self):
             """sweep_paper_report.py 를 새 터미널에서 돌린다 (로봇 무관, 파일만 읽음)."""
