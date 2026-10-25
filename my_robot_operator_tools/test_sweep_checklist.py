@@ -212,6 +212,31 @@ def test_photo_and_probe():
         check("가장 최근 기록을 쓴다, 기울기 0.40° 는 기준 밖", r and r["at"].endswith("11:15:00")
               and r["ok"] is False, f"{r and r['verify_tilt_deg']:.2f}")
         check("교정보다 앞선 기록뿐이면 None", S.read_verify_result("2026-09-10T12:00:00", root=d) is None)
+
+        print("[배합 시각·분석 인자]")
+        today = datetime(2026, 11, 6, 15, 0)
+        check("HH:MM 은 오늘", S.parse_mix_time("09:40", today) == "2026-11-06T09:40:00")
+        check("날짜까지", S.parse_mix_time("2026-11-07 08:05") == "2026-11-07T08:05:00")
+        try:
+            S.parse_mix_time("9시")
+            check("못 읽는 형식은 ValueError", False)
+        except ValueError:
+            check("못 읽는 형식은 ValueError", True)
+        st = S.new_state(d)
+        st["blocks"]["d1_20"]["prints"][0]["start"] = "2026-11-06T10:30:00"
+        st["blocks"]["d2_15"]["prints"][0]["start"] = "2026-11-07T10:30:00"
+        st["mix_time"]["1"] = "2026-11-06T09:30:00"
+        n = S.recompute_elapsed(st, 1)
+        check("그날 시작한 장만 경과를 다시 낸다", n == 1 and st["blocks"]["d1_20"]["prints"][0]["elapsed_min"] == 60.0
+              and st["blocks"]["d2_15"]["prints"][0]["elapsed_min"] is None)
+        st["fields"].update(plate_w_mm="60", plate_h_mm="75", line_w="3.9")
+        check("분석 인자: 0° 외곽선 원 = 판 실측 + 아래 뒤 + 선폭 W",
+              S.analysis_args(st, "d1_0", 3) == ["--width-mm", "60", "--height-mm", "75", "--downhill", "back",
+                                                 "--line-width", "3.9"])
+        check("분석 인자: 20° 채움 = 판 실측만", S.analysis_args(st, "d1_20", 1) == ["--width-mm", "60",
+                                                                               "--height-mm", "75"])
+        st["fields"]["plate_h_mm"] = "x"
+        check("판 실측이 숫자가 아니면 안 넘긴다", "--width-mm" not in S.analysis_args(st, "d1_20", 1))
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

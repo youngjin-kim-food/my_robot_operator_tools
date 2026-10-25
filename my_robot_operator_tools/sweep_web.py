@@ -216,6 +216,7 @@ class SweepService:
         self.cubemars = cubemars or W.CUBEMARS
         self.probe_config = probe_config         # None = 활성 베드 설정
         self.lock = threading.Lock()
+        self.busy = set()          # 분석 중인 사진 칸 (block, rep, shot): 그동안 다시 올리기를 막는다
         self.report = {"running": False, "rc": None, "log": "", "started": None}
 
     # ── 상태 ──
@@ -273,10 +274,18 @@ class SweepService:
                 raise PermissionError(f"고칠 수 없는 칸: {p}")
         return self._apply(fn)[0]
 
-    def set_mix(self, day):
+    def set_mix(self, day, when=None):
+        """배합 시각: 지금, 또는 'HH:MM' 직접 입력. 이미 시작한 그날 장들의 경과 시간도 다시 낸다."""
         if str(day) not in ("1", "2"):
             raise KeyError("일차는 1 또는 2")
-        return self._apply(lambda st: st["mix_time"].__setitem__(str(day), W.now_iso()))[0]
+        iso = W.parse_mix_time(when) if when else W.now_iso()
+
+        def fn(st):
+            st["mix_time"][str(day)] = iso
+            return W.recompute_elapsed(st, day)
+        st, n = self._apply(fn)
+        return st, ({"info": f"{day}일차 배합 {iso[11:16]}, 이미 시작한 {n}장의 경과 시간을 다시 냈습니다"}
+                    if n else {})
 
     def print_start(self, block, rep):
         day = next(d for k, d, *_ in W.PLAN if k == block) if block in BLOCK_KEYS else None
@@ -430,6 +439,8 @@ class SweepService:
 
         def fn(st):
             pr = self._print(st, block, rep)
+            if (block, int(rep), shot) in self.busy:
+                raise LookupError("이 칸의 사진을 지금 분석하고 있습니다. 분석이 끝난 뒤 다시 올리세요.")
             d = st["session_dir"]
             os.makedirs(os.path.join(d, "photos"), exist_ok=True)
             # 같은 칸에 다시 올리면 옛 사진·분석은 지우지 않고 .oldN 으로 비켜 둔다 (검증 A-8).
@@ -476,18 +487,25 @@ class SweepService:
         cmd = [sys.executable, os.path.join(self.cubemars, "scripts", "photo_extrusion_map.py"),
                src, "--run", pr["run"], "--runs-dir", self.runs_dir, "--corners", cstr,
                "--no-show", "--tag", f"rep={rep},block={block},shot={shot}"]
-        f = st.get("fields", {})
-        pw, ph = W_float(f.get("plate_w_mm")), W_float(f.get("plate_h_mm"))
-        if pw and ph:
-            cmd += ["--width-mm", f"{pw:g}", "--height-mm", f"{ph:g}"]   # 판 실측으로 편다 (검증 A-5)
-        if next((a for k, _d, _t, a, _r in W.PLAN if k == block), None) == 0:
-            # 0° 판은 '아래'가 정해져 있지 않아 등록마다 뒤집힐 수 있다 -> 늘 뒤쪽 (검증 A-14).
-            # 보고서가 경사 블록의 실제 아래 방향과 맞춘다.
-            cmd += ["--downhill", "back"]
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-        stem = os.path.splitext(src)[0]
-        if r.returncode != 0 or not os.path.exists(stem + "_extrusion.json"):
-            raise RuntimeError("분석 실패: " + (r.stderr or r.stdout)[-600:])
+        cmd += W.analysis_args(st, block, int(rep))
+        slot = (block, int(rep), shot)
+        with self.lock:
+            if slot in self.busy:
+                raise LookupError("이 사진은 이미 분석 중입니다")
+            self.busy.add(slot)
+        try:
+            before = _sha1(src)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            stem = os.path.splitext(src)[0]
+            if r.returncode != 0 or not os.path.exists(stem + "_extrusion.json"):
+                out = (r.stdout or "") + (r.stderr or "")
+                msg = next((ln for ln in out.splitlines() if ln.startswith("⛔")), None)
+                raise RuntimeError("분석 실패: " + (msg or out[-600:]))
+            if not os.path.exists(src) or _sha1(src) != before:   # 막았지만 혹시 (다른 경로로 바뀜)
+                raise RuntimeError("분석하는 동안 사진이 바뀌었습니다. 다시 [분석] 하세요.")
+        finally:
+            with self.lock:
+                self.busy.discard(slot)
         with open(stem + "_extrusion.json", encoding="utf-8") as fh:
             j = json.load(fh)
         m = j.get("metrics", {})
@@ -539,12 +557,13 @@ class SweepService:
         return p
 
 
-def W_float(v):
-    try:
-        x = float(str(v).strip())
-        return x if x > 0 else None
-    except (TypeError, ValueError):
-        return None
+def _sha1(path):
+    import hashlib
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def meta(lan_url=""):
@@ -669,7 +688,8 @@ def make_handler(svc, key, lan_url):
                 if path == "/api/set":
                     return self._ok(svc.set_value(body["path"], body.get("value")))
                 if path == "/api/mix":
-                    return self._ok(svc.set_mix(body["day"]))
+                    st, extra = svc.set_mix(body["day"], body.get("time"))
+                    return self._ok(st, extra)
                 if path == "/api/print/start":
                     st, extra = svc.print_start(body["block"], body["rep"])
                     return self._ok(st, extra)
@@ -853,7 +873,7 @@ function render(){
   $('#sess').textContent = ST ? ST.session_dir.replace(/^.*experiment_records\//,'experiment_records/') : '세션 없음 — [세션 시작] 을 누르세요';
   let mix='';
   for(const d of ['1','2']){ const t = ST && ST.mix_time ? ST.mix_time[d] : null;
-    mix += `<span>${d}일차 배합 완료: <b>${t?hm(t)+' (경과 '+minutesSince(t)+'분)':'—'}</b></span> <button data-act="mix" data-day="${d}">지금으로</button>&nbsp;&nbsp;`; }
+    mix += `<span>${d}일차 배합 완료: <b>${t?hm(t)+' (경과 '+minutesSince(t)+'분)':'—'}</b></span> <button data-act="mix" data-day="${d}">지금으로</button> <button data-act="mixat" data-day="${d}">시각 입력</button>&nbsp;&nbsp;`; }
   $('#mixrow').innerHTML = mix;
   // 입력 중인 칸은 덮지 않는다
   const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.fpath : null;
@@ -906,6 +926,7 @@ document.addEventListener('click', async e=>{
   try{
     if(b.id==='btnSession'){ if(ST && !confirm('지금 세션: '+ST.session_dir+'\n\n오늘 날짜 폴더로 시작(있으면 이어하기)할까요?\n2일차라면 [취소] 하고 그대로 쓰세요.')) return; await api('/api/session',{}); }
     else if(a==='mix'){ const cur=ST&&ST.mix_time?ST.mix_time[b.dataset.day]:null; if(cur && !confirm(b.dataset.day+'일차 배합 시각 '+hm(cur)+' 을 지금으로 바꿀까요?')) return; await api('/api/mix',{day:b.dataset.day}); }
+    else if(a==='mixat'){ const v=prompt(b.dataset.day+'일차 배합 완료 시각 (예: 09:40, 다른 날이면 2026-11-06 09:40)'); if(!v) return; await api('/api/mix',{day:b.dataset.day, time:v}); }
     else if(a==='start'){ const p=ST.blocks[blk].prints[rep-1]; if(p.start && !confirm('이미 시작 시각이 있습니다. 덮어쓸까요?')) return; await api('/api/print/start',{block:blk,rep:+rep}); }
     else if(a==='end'){ await api('/api/print/end',{block:blk,rep:+rep}); }
     else if(a==='probe'){ await api('/api/probe',{block:blk}); }
@@ -944,8 +965,9 @@ async function openAnalyze(blk, rep, shot){
     $('#mhint').textContent = pts.length<4 ? `  판 모서리를 탭: ${CN[pts.length]} (${pts.length+1}/4)` : '  모서리 4개 완료';
     $('#mgo').disabled = pts.length!==4; }
   draw();
+  // 그림은 테두리 안쪽(content box)에 그려진다: 테두리를 빼고 나눈다 (안 빼면 사진 축척이 휴대폰에서 +0.5%)
   c.onclick = ev=>{ if(pts.length>=4) return; const rc=c.getBoundingClientRect();
-    pts.push([(ev.clientX-rc.left)*c.width/rc.width, (ev.clientY-rc.top)*c.height/rc.height]); draw(); };
+    pts.push([(ev.clientX-rc.left-c.clientLeft)*c.width/c.clientWidth, (ev.clientY-rc.top-c.clientTop)*c.height/c.clientHeight]); draw(); };
   $('#mundo').onclick=()=>{ pts.pop(); draw(); };
   $('#mclose').onclick=()=>{ $('#modal').style.display='none'; };
   $('#mgo').onclick=async ()=>{ $('#mres').innerHTML='<p class="muted">분석 중… (10~30초)</p>';

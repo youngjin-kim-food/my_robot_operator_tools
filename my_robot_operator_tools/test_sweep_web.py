@@ -243,7 +243,17 @@ def main():
         check("다시 분석해도 덮어쓰지 않고 기록이 쌓인다 (같은 모서리는 한 번)",
               os.path.exists(hist) and len(open(hist, encoding="utf-8").read().splitlines()) == 1)
 
+        print("[판 실측 잘못 넣음]")
+        c.j("/api/set", {"path": ["fields", "plate_w_mm"], "value": "75"})
+        c.j("/api/set", {"path": ["fields", "plate_h_mm"], "value": "60"})
+        code, s = c.j("/api/analyze", {"block": "d1_20", "rep": 1, "corners": corners})
+        check("가로·세로를 바꿔 넣으면 분석을 거부하고 이유를 보여 준다",
+              code == 500 and "가로·세로를 바꿔" in s.get("error", ""), s.get("error", "")[:80])
+        c.j("/api/set", {"path": ["fields", "plate_w_mm"], "value": "60"})
+        c.j("/api/set", {"path": ["fields", "plate_h_mm"], "value": "75"})
+
         print("[외곽선 원·5분 뒤 사진·0° 블록]")
+        c.j("/api/set", {"path": ["fields", "line_w"], "value": "3.9"})
         ring = P.synth_circle_uv(W_mm, H_mm, 20.0)
         c.j("/api/print/start", {"block": "d1_20", "rep": 3})
         st3 = W.load_state(sdir)["blocks"]["d1_20"]["prints"][2]
@@ -263,6 +273,13 @@ def main():
                   f"{r.get('metrics', {}).get('bead_aniso_mm')}")
         p3 = W.load_state(sdir)["blocks"]["d1_20"]["prints"][2]
         check("5분 뒤 사진 표시·시각", p3["photo5"] is True and bool(p3["photo5_at"]))
+        j3 = json.load(open(os.path.join(sdir, "photos", "d1_20_3_top_extrusion.json"), encoding="utf-8"))
+        check("외곽선 원은 선폭 = E 칸 선 간격 W 로 분석", j3["line_width_mm"] == 3.9 and j3["kind"] == "outline")
+        svc.busy.add(("d1_20", 3, "top5"))                      # 분석 중인 칸 흉내
+        code, s = c.j("/api/photo?block=d1_20&rep=3&shot=top5", raw=jpg.tobytes(), ctype="image/jpeg")
+        check("분석 중인 칸에는 다시 올리기를 막는다 (옛 분석이 새 사진에 붙지 않게)",
+              code == 409 and "분석" in s.get("error", ""))
+        svc.busy.discard(("d1_20", 3, "top5"))
         ph, cor, _, _ = P.synth_ring_photo(W_mm, H_mm, 20.0, 3.4, aniso=0.1, seed=4)
         ok, jp = cv2.imencode(".jpg", ph, [cv2.IMWRITE_JPEG_QUALITY, 92])
         code, s = c.j("/api/photo?block=d1_20&rep=3&shot=top5", raw=jp.tobytes(), ctype="image/jpeg")
@@ -282,6 +299,18 @@ def main():
         j0 = json.load(open(os.path.join(sdir, "photos", "d1_0_1_top_extrusion.json"), encoding="utf-8"))
         check("0° 블록은 '아래' = 뒤로 고정해 분석", code == 200 and j0["downhill"] == "back"
               and j0["downhill_source"] == "인자")
+
+        print("[배합 시각 직접 입력]")
+        old = W.load_state(sdir)["blocks"]["d1_20"]["prints"][0]
+        code, s = c.j("/api/mix", {"day": 1, "time": "07:00"})
+        new = s["state"]["blocks"]["d1_20"]["prints"][0]
+        exp = W.elapsed_min(s["state"]["mix_time"]["1"], new["start"])
+        check("시각 입력 -> 그날 이미 시작한 장들의 경과 시간을 다시 낸다",
+              code == 200 and s["state"]["mix_time"]["1"].endswith("07:00:00")
+              and new["elapsed_min"] == exp and new["elapsed_min"] != old["elapsed_min"]
+              and "다시 냈습니다" in s.get("info", ""), s.get("info", ""))
+        code, s = c.j("/api/mix", {"day": 1, "time": "25:99"})
+        check("못 읽는 시각은 거부", code == 400)
 
         print("[보안·동시성]")
         for bad in ("/files/../ptr", "/files/..%2F..%2Fptr", "/files/%2Fetc%2Fpasswd"):

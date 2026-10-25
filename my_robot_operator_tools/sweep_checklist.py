@@ -107,9 +107,9 @@ def _mix_section(day):
         (f"density{d}_2", "②", 6, "g"), (f"density{d}_3", "③", 6, "g"),
         # 슬럼프: 원통에 가득 채워 위를 고르고 똑바로 들어 30 초 뒤 가운데 높이 (보고서가 항복응력으로 바꾼다).
         (f"slump_start{d}", "슬럼프 뒤 높이: 시작", 6, "mm"), (f"slump_end{d}", "끝", 6, "mm"),
-        (f"moist_wet{d}_1", "수분 시료 젖은 무게 ①", 6, "g"), (f"moist_wet{d}_2", "②", 6, "g"),
+        (f"moist_wet{d}_1", "수분 시료 젖은 무게(접시 뺀 값) ①", 6, "g"), (f"moist_wet{d}_2", "②", 6, "g"),
         (f"moist_wet{d}_3", "③", 6, "g"),
-        (f"moist_dry{d}_1", "건조 후 ①", 6, "g"), (f"moist_dry{d}_2", "②", 6, "g"),
+        (f"moist_dry{d}_1", "건조 후(접시 뺀 값) ①", 6, "g"), (f"moist_dry{d}_2", "②", 6, "g"),
         (f"moist_dry{d}_3", "③", 6, "g"),
     ])
 
@@ -277,6 +277,36 @@ def read_pointer(pointer=None):
         return None
 
 
+def parse_mix_time(text, today=None):
+    """배합 시각 입력 'HH:MM' (오늘) 또는 'YYYY-MM-DD HH:MM' -> ISO. 못 읽으면 ValueError."""
+    t = str(text or "").strip().replace("T", " ")
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.strptime(t, fmt).isoformat(timespec="seconds")
+        except ValueError:
+            pass
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", t)
+    if m and int(m.group(1)) < 24 and int(m.group(2)) < 60:
+        d = today or datetime.now()
+        return d.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0,
+                         microsecond=0).isoformat(timespec="seconds")
+    raise ValueError(f"배합 시각을 못 읽었습니다: '{text}' (예: 09:40 또는 2026-11-06 09:40)")
+
+
+def recompute_elapsed(st, day):
+    """그날 배합 시각이 바뀌면 이미 시작한 장들의 경과 시간도 다시 낸다 -> 고친 장 수."""
+    mix = st.get("mix_time", {}).get(str(day))
+    n = 0
+    for key, d, *_ in PLAN:
+        if d != int(day) or key not in st.get("blocks", {}):
+            continue
+        for p in st["blocks"][key]["prints"]:
+            if p.get("start"):
+                p["elapsed_min"] = elapsed_min(mix, p["start"])
+                n += 1
+    return n
+
+
 def elapsed_min(mix_iso, at_iso):
     if not mix_iso or not at_iso:
         return None
@@ -418,6 +448,31 @@ def read_probe_result(config_path=None):
     return {"probe_deg": cal.get("tilt_deg"), "residual_mm": fit.get("residual_rms_mm"),
             "turn_deg": fit.get("frame_turn_deg"), "fit_at": fit.get("at"),
             "source": cal.get("tilt_source"), "config": config_path}
+
+
+def analysis_args(st, key, rep):
+    """사진 분석에 넘길 인자 (웹·Tk 같게): 판 실측, 0° 블록 아래 = 뒤, 외곽선 원 선폭 = 선 간격 W."""
+    def pos(v):
+        try:
+            x = float(str(v).strip())
+            return x if x > 0 else None
+        except (TypeError, ValueError):
+            return None
+    f = st.get("fields", {})
+    args = []
+    pw, ph = pos(f.get("plate_w_mm")), pos(f.get("plate_h_mm"))
+    if pw and ph:
+        args += ["--width-mm", f"{pw:g}", "--height-mm", f"{ph:g}"]     # 판 실측으로 편다 (검증 A-5)
+    plan = {k: (a, r) for k, _d, _t, a, r in PLAN}
+    if key in plan and plan[key][0] == 0:
+        # 0° 판은 '아래'가 정해져 있지 않아 등록마다 뒤집힐 수 있다 -> 늘 뒤쪽 (검증 A-14).
+        # 보고서가 경사 블록의 실제 아래 방향과 맞춘다.
+        args += ["--downhill", "back"]
+    w = pos(f.get("line_w"))
+    if key in plan and print_kind(plan[key][1], rep) == "outline" and w:
+        # 외곽선 원 런의 info 에는 선폭이 없어 3.5 로 그린다 -> 실제 선 간격으로
+        args += ["--line-width", f"{w:g}"]
+    return args
 
 
 def parse_verify_file(path):
@@ -787,14 +842,14 @@ def make_app():
                         "다음 장부터 [원 그리기] 창의 재료 칸에 potato_2to8 을 넣으세요.\n"
                         "(이 장은 메모에 재료를 적어두세요)")
 
-            def press_analyze():
+            def press_analyze(shot="top"):
                 if not self._need_session():
                     return
-                photo = find_photo(self.st["session_dir"], key, rep)
+                photo = find_photo(self.st["session_dir"], key, rep, shot)
                 if not photo:
                     messagebox.showinfo(
                         "사진 없음",
-                        f"photos/ 폴더에 {photo_base(key, rep)}.jpg 가 없습니다.\n"
+                        f"photos/ 폴더에 {photo_base(key, rep, shot)}.jpg 가 없습니다.\n"
                         "사진을 그 이름으로 넣은 뒤 다시 누르세요.")
                     return
                 if not p.get("run"):
@@ -802,8 +857,9 @@ def make_app():
                     return
                 cmd = (f'cd "{CUBEMARS}" && python3 scripts/photo_extrusion_map.py '
                        f'{shlex.quote(photo)} --run {shlex.quote(p["run"])} '
-                       f'--tag rep={rep},block={key}')
-                if not open_in_terminal(f"분석 {key} {rep}장", cmd):
+                       f'--tag rep={rep},block={key},shot={shot} '
+                       + " ".join(shlex.quote(a) for a in analysis_args(self.st, key, rep)))
+                if not open_in_terminal(f"분석 {key} {rep}장 {shot}", cmd):
                     messagebox.showerror("터미널 없음", cmd)
 
             tk.Button(row, text="시작", command=press_start).pack(side="left")
@@ -820,6 +876,7 @@ def make_app():
                                "5분 뒤" + (" (꼭)" if kind == "outline" else ""))
             cb.pack(side="left")
             tk.Button(row, text="분석", command=press_analyze).pack(side="left", padx=4)
+            tk.Button(row, text="분석 5분", command=lambda: press_analyze("top5")).pack(side="left")
             e, _ = self._entry(row, lambda: p.get("note"),
                                lambda v: p.__setitem__("note", v), 12)
             e.pack(side="left")
@@ -844,6 +901,7 @@ def make_app():
                                                           "지금으로 바꿀까요?"):
                 return
             self.st["mix_time"][day] = now_iso()
+            recompute_elapsed(self.st, day)
             self._refresh_mix()
             self._schedule_save()
 
