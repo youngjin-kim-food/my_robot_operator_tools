@@ -7,6 +7,9 @@
   4. 열쇠 없으면 401, 있으면 화면
   5. 실시간 영상: 경계와 JPEG 가 번갈아 오고, 보는 기기 수가 맞다
   6. 한 장 받기·사진 저장 (같은 초에 두 번 눌러도 안 덮는다), 카메라가 없으면 503
+  7. 판 기울기 재기: 찍는 동안 실시간 카메라를 놓았다가 다시 연다, 판·기준면을 누르면 기울기·높이·내리막,
+     장면 번호가 다르면 거부, 동시에 재면 409, 찍기 실패는 까닭과 함께 422 (카메라는 다시 열린다),
+     기록 저장 (깊이 원본·사진·겹친 그림·결과, 같은 이름이면 따로)
 """
 import json
 import os
@@ -17,11 +20,14 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from my_robot_operator_tools import camera_web as CW  # noqa: E402
+from my_robot_operator_tools import camera_depth as CD  # noqa: E402
+from my_robot_operator_tools import test_camera_depth as TD  # noqa: E402
 
 OK = FAIL = 0
 KEY = "testk7"
@@ -79,6 +85,17 @@ def wait(cond, timeout=3.0):
             return True
         time.sleep(0.02)
     return False
+
+
+def post(url, body=None, key=KEY):
+    """JSON 을 보내고 (상태, 받은 JSON)"""
+    req = urllib.request.Request(url + "?k=" + key, method="POST", data=json.dumps(body or {}).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
 
 
 def get(url, key=KEY, method="GET"):
@@ -255,6 +272,113 @@ def main():
         code, body, _ = get(base + "/save", method="POST")
         check("카메라 없으면 저장 503", code == 503 and "안 보입니다" in json.loads(body)["error"], body.decode())
 
+        httpd.shutdown()
+
+        print("7. 판 기울기 재기")
+        w.available = True
+        scene, truth = TD.make_scene(20, height=60.0)
+        seen = {}
+
+        def fake_capture():
+            seen["cam_state"] = svc.status()["state"]
+            seen["releases"], seen["opens"] = w.releases, w.opens
+            time.sleep(seen.get("slow", 0))
+            if seen.get("fail"):
+                raise CD.DepthError("카메라를 못 열었습니다 (시험)")
+            seen["n"] = seen.get("n", 0) + 1
+            return scene
+
+        mdir = os.path.join(tmp, "measure")
+        meas = CW.Measure(svc, capturer=fake_capture, save_root=mdir)
+        httpd, _ = CW.make_server(svc, KEY, host="127.0.0.1", port=0, measure=meas)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        check("열쇠 없으면 401", post(base + "/measure/capture", key="nope")[0] == 401)
+        code, body = post(base + "/measure/tap", {"id": "x", "role": "plate", "x": 0.5, "y": 0.5})
+        check("찍기 전에 누르면 422", code == 422 and "찍은 장면이 없습니다" in body["error"], str(body))
+        live = urllib.request.urlopen(f"{base}/stream.mjpg?k={KEY}", timeout=5)      # 누가 실시간으로 보는 중
+        live.read(2048)
+        check("실시간이 켜져 있다", wait(lambda: svc.status()["live"]))
+        opens, releases = w.opens, w.releases
+        code, res = post(base + "/measure/capture")
+        mid = res.get("id")
+        check("찍기 200 + 장면 번호", code == 200 and mid and res["width"] == 1280 and res["height"] == 720
+              and res["plate"] is None and res["tilt_deg"] is None, str(res)[:200])
+        check("찍는 동안 실시간 카메라는 놓여 있었다", seen["cam_state"] == CW.MEASURE_MSG and seen["releases"] == releases + 1
+              and seen["opens"] == opens, str(seen))
+        check("찍고 나면 실시간이 다시 켜진다", wait(lambda: svc.status()["live"]) and w.opens == opens + 1, str(svc.status()))
+        code, body, ctype = get(base + f"/measure/image.jpg?id={mid}")
+        check("찍은 사진", code == 200 and ctype == "image/jpeg" and body[:2] == b"\xff\xd8")
+        check("번호가 다르면 사진 404", get(base + "/measure/image.jpg?id=zzzz")[0] == 404)
+        u, v = TD.tap(scene, truth["c_p"])
+        code, res = post(base + "/measure/tap", {"id": mid, "role": "plate", "x": u / 1279, "y": v / 719})
+        check("판만 누르면 수평 대비(가속도계) 기울기 + 화살표", code == 200 and res["tilt_deg"] is None
+              and abs(res["plate"]["tilt_from_level_deg"] - 20) < 0.5 and res["plate"]["disc"] is True
+              and res["downhill_basis"] == "level" and res["downhill_screen"] in CW.ARROWS, str(res)[:300])
+        u2, v2 = TD.tap(scene, truth["c_t"] - 120 * truth["e1"] + 60 * truth["e2"])
+        code, res = post(base + "/measure/tap", {"id": mid, "role": "ref", "x": u2 / 1279, "y": v2 / 719})
+        check(f"기준면까지 누르면 기울기 {res.get('tilt_deg')}·높이 {res.get('height_mm')}", code == 200
+              and abs(res["tilt_deg"] - 20) < 0.3 and abs(res["height_mm"] - 60) < 1.5 and res["downhill_basis"] == "ref"
+              and res["ref"]["disc"] is False and res["warnings"] == [], str(res)[:400])
+        a, b = scene.to_color(np.array([truth["c_p"], truth["c_p"] + 30 * truth["down"]]))
+        want = CW.ARROWS[int((np.degrees(np.arctan2(b[1] - a[1], b[0] - a[0])) % 360 + 22.5) // 45) % 8]
+        check(f"내리막 방향 {res['downhill_screen']} (참 {want})", res["downhill_screen"] == want)
+        code, body, _ = get(base + f"/measure/image.jpg?id={mid}")
+        import cv2
+        img = cv2.imdecode(np.frombuffer(body, np.uint8), cv2.IMREAD_COLOR)
+        px = img[int(round(v)) + 12, int(round(u)) + 12].astype(int)
+        check("겹친 그림에 판이 보라로", abs(px - np.array(CD.PLATE_BGR)).sum() < 200 and img.shape == (720, 1280, 3), str(px))
+        code, res2 = post(base + "/measure/tap", {"id": mid, "role": "ref", "x": u / 1279, "y": v / 719})
+        check("판을 기준면으로도 누르면 경고", code == 200 and any("같은 면" in x for x in res2["warnings"]), str(res2["warnings"]))
+        post(base + "/measure/tap", {"id": mid, "role": "ref", "x": u2 / 1279, "y": v2 / 719})
+        for bad, why in (({"id": mid, "role": "plate", "x": 1.4, "y": 0.5}, "사진 밖"), ({"id": mid, "role": "x", "x": .5, "y": .5}, "역할"),
+                         ({"id": "old1", "role": "plate", "x": .5, "y": .5}, "찍은 장면이 없습니다")):
+            code, body = post(base + "/measure/tap", bad)
+            check(f"거부: {why}", code == 422 and why in body["error"], str(body))
+        code, body = post(base + "/measure/tap", {"id": mid, "role": "plate", "x": "abc", "y": 0.5})
+        check("숫자가 아니면 400", code == 400, str(body))
+        req = urllib.request.Request(f"{base}/measure/tap?k={KEY}", method="POST", data=b"{not json")
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            check("JSON 이 아니면 400", False)
+        except urllib.error.HTTPError as e:
+            check("JSON 이 아니면 400", e.code == 400)
+        code, body = post(base + "/measure/save", {"id": mid, "label": "쐐기 20도/../x"})
+        folder = body.get("saved", "")
+        files = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+        check("기록 저장: 파일 넷", code == 200 and files == ["color.jpg", "overlay.jpg", "result.json", "scene.npz"], f"{body} {files}")
+        check("폴더는 정한 곳, 이름표는 안전하게", os.path.dirname(folder) == mdir and "/" not in os.path.basename(folder)
+              and os.path.basename(folder).startswith("20261130_210000_쐐기_20도"), folder)
+        rec = json.load(open(os.path.join(folder, "result.json"), encoding="utf-8")) if files else {}
+        check("결과 기록 내용", abs(rec.get("tilt_deg", 0) - 20) < 0.3 and rec["plate"]["points"] > 1000 and rec["camera"]["Kd"]
+              and rec["taps"]["plate"] and rec["settings"]["tol_min_mm"] == CD.TOL_MIN_MM and rec["label"].startswith("쐐기"), str(rec)[:200])
+        sc2 = CD.Scene.load(os.path.join(folder, "scene.npz")) if files else None
+        again = sc2.plane_at(u, v, compact=True) if sc2 is not None else None
+        check("저장한 깊이로 다시 재면 같은 답", again is not None and
+              float(np.degrees(np.arccos(min(1.0, abs(again["n"] @ np.array(rec["plate"]["normal"])))))) < 0.01
+              and again["points"] == rec["plate"]["points"])
+        code, body = post(base + "/measure/save", {"id": mid, "label": "쐐기 20도/../x"})
+        check("같은 이름이면 따로", code == 200 and body["saved"] != folder and os.path.isdir(body["saved"]), str(body))
+        code, res = post(base + "/measure/clear", {"id": mid, "role": "plate"})
+        check("판 지우기", code == 200 and res["plate"] is None and res["ref"] is not None and res["tilt_deg"] is None)
+        code, body = post(base + "/measure/save", {"id": mid})
+        check("판 없이 저장하면 422", code == 422 and "판을 먼저" in body["error"], str(body))
+        seen["slow"] = 0.8
+        with ThreadPoolExecutor(2) as ex:
+            f1 = ex.submit(post, base + "/measure/capture")
+            time.sleep(0.2)
+            f2 = ex.submit(post, base + "/measure/capture")
+            r1, r2 = f1.result(), f2.result()
+        check("동시에 재면 하나는 409", sorted([r1[0], r2[0]]) == [200, 409], f"{r1[0]} {r2[0]}")
+        new_id = (r1 if r1[0] == 200 else r2)[1]["id"]
+        check("다시 찍으면 번호가 바뀌고 옛 번호는 거부", new_id != mid
+              and post(base + "/measure/tap", {"id": mid, "role": "plate", "x": .5, "y": .5})[0] == 422)
+        seen["slow"], seen["fail"] = 0, True
+        code, body = post(base + "/measure/capture")
+        check("찍기 실패는 까닭과 함께 422", code == 422 and "못 열었습니다 (시험)" in body["error"], str(body))
+        check("실패해도 실시간 카메라는 다시 열린다", svc.paused is None and wait(lambda: svc.status()["live"]), str(svc.status()))
+        check("실패해도 앞 장면은 남는다", post(base + "/measure/tap", {"id": new_id, "role": "plate", "x": u / 1279, "y": v / 719})[0] == 200)
+        live.close()
         httpd.shutdown()
         svc.close()
         check("닫으면 스레드가 끝난다", not svc.thread.is_alive())
