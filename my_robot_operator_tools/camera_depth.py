@@ -448,6 +448,12 @@ def draw_overlay(scene, plate=None, ref=None, downhill=None, caption=""):
         a, b = tuple(int(round(x)) for x in a), tuple(int(round(x)) for x in b)
         cv2.arrowedLine(img, a, b, (255, 255, 255), 7, cv2.LINE_AA, tipLength=0.3)
         cv2.arrowedLine(img, a, b, ARROW_BGR, 3, cv2.LINE_AA, tipLength=0.3)
+    return put_caption(img, caption)
+
+
+def put_caption(img, caption):
+    """사진 왼쪽 위에 한 줄 (영문·숫자만: OpenCV 글꼴에 한글이 없다). 화면을 돌린 뒤에 써야 글자가 바로 선다."""
+    import cv2
     if caption:
         cv2.putText(img, caption, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
         cv2.putText(img, caption, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 1, cv2.LINE_AA)

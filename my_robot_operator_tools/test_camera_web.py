@@ -10,6 +10,9 @@
   7. 판 기울기 재기: 찍는 동안 실시간 카메라를 놓았다가 다시 연다, 판·기준면을 누르면 기울기·높이·내리막,
      장면 번호가 다르면 거부, 동시에 재면 409, 찍기 실패는 까닭과 함께 422 (카메라는 다시 열린다),
      기록 저장 (깊이 원본·사진·겹친 그림·결과, 같은 이름이면 따로)
+  8. 화면 180° 돌리기: 실시간이 돌아가고 시각 글자는 바로 선다, 설정 파일에 남고 다시 켜면 읽는다,
+     재기 사진도 돌아가고 돌린 사진에서 누른 자리가 같은 면을 찾는다 (내리막 화살표도 반대로),
+     사진이 바뀐 뒤의 옛 누름은 409 + 새 결과
 """
 import json
 import os
@@ -55,6 +58,7 @@ class FakeCap:
         self.world.reads += 1
         f = np.zeros((120, 160, 3), np.uint8)
         f[:, :, 1] = self.world.reads % 255
+        f[:30, :40, 2] = 255                                # 왼쪽 위 빨간 표시 (화면 돌리기 시험용)
         return True, f
 
     def release(self):
@@ -379,6 +383,81 @@ def main():
         check("실패해도 실시간 카메라는 다시 열린다", svc.paused is None and wait(lambda: svc.status()["live"]), str(svc.status()))
         check("실패해도 앞 장면은 남는다", post(base + "/measure/tap", {"id": new_id, "role": "plate", "x": u / 1279, "y": v / 719})[0] == 200)
         live.close()
+
+        print("8. 화면 180° 돌리기")
+        import cv2
+
+        def red_corner():
+            code, body, _ = get(base + "/snapshot.jpg")
+            im = cv2.imdecode(np.frombuffer(body, np.uint8), cv2.IMREAD_COLOR)
+            tl, br = im[:25, :35, 2].mean(), im[-25:, -35:, 2].mean()
+            return "왼쪽 위" if tl > 150 > br else "오른쪽 아래" if br > 150 > tl else f"? {tl:.0f} {br:.0f}", im
+
+        conf = os.path.join(tmp, "conf", "camera_web.json")
+        httpd.shutdown()
+        httpd, _ = CW.make_server(svc, KEY, host="127.0.0.1", port=0, measure=meas, settings_path=conf)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        check("처음엔 안 돌림", red_corner()[0] == "왼쪽 위" and json.loads(get(base + "/status")[1])["rotate180"] is False)
+        check("열쇠 없으면 401", post(base + "/rotate", {"on": True}, key="nope")[0] == 401 and svc.rotate180 is False)
+        check("on 이 참·거짓이 아니면 400", post(base + "/rotate", {"on": "yes"})[0] == 400 and post(base + "/rotate")[0] == 400)
+        code, body = post(base + "/rotate", {"on": True})
+        check("돌리기 켬", code == 200 and body == {"rotate180": True, "kept": True}, str(body))
+        time.sleep(0.2)
+        where, im = red_corner()
+        check("실시간 화면이 돌아간다 (표시가 오른쪽 아래로)", where == "오른쪽 아래", where)
+        check("시각 글자는 그대로 왼쪽 아래 (바로 선다)", im[-30:-5, 5:150].max() > 200, str(im[-30:-5, 5:150].max()))
+        check("상태에 보인다", json.loads(get(base + "/status")[1])["rotate180"] is True)
+        check("설정 파일에 남는다", CW.load_settings(conf) == {"rotate180": True}, str(CW.load_settings(conf)))
+        svc2 = CW.CameraService(opener=w.opener, fps=50, idle_release_s=0.4, retry_s=0.1,
+                                rotate180=CW.load_settings(conf)["rotate180"])
+        jpeg, _ = svc2.latest()
+        im2 = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        check("다시 켜도 돌린 채로", im2[-25:, -35:, 2].mean() > 150)
+        svc2.close()
+        open(os.path.join(tmp, "bad.json"), "w").write("{깨짐")
+        check("설정 파일이 없거나 깨졌으면 안 돌림", CW.load_settings(os.path.join(tmp, "none.json")) == {"rotate180": False}
+              and CW.load_settings(os.path.join(tmp, "bad.json")) == {"rotate180": False})
+
+        seen["fail"] = False
+        code, res = post(base + "/measure/capture")
+        mid = res["id"]
+        check("돌린 채로 찍으면 결과에 rotated", code == 200 and res["rotated"] is True)
+        code, res = post(base + "/measure/tap", {"id": mid, "role": "plate", "x": 1 - u / 1279, "y": 1 - v / 719, "rev": res["rev"]})
+        code, res = post(base + "/measure/tap", {"id": mid, "role": "ref", "x": 1 - u2 / 1279, "y": 1 - v2 / 719, "rev": res["rev"]})
+        check(f"돌린 사진에서 누른 자리가 같은 면: 기울기 {res.get('tilt_deg')}", code == 200 and abs(res["tilt_deg"] - 20) < 0.3
+              and abs(res["height_mm"] - 60) < 1.5, str(res)[:200])
+        flip = CW.ARROWS[(CW.ARROWS.index(want) + 4) % 8]
+        check(f"내리막 화살표도 반대로 {res['downhill_screen']} (안 돌렸을 때 {want})", res["downhill_screen"] == flip)
+        check("누른 자리 기록은 원래 사진 기준", abs(res["taps"]["plate"][0] - u / 1279) < 1e-3 and abs(res["taps"]["plate"][1] - v / 719) < 1e-3,
+              str(res["taps"]))
+        code, body, _ = get(base + f"/measure/image.jpg?id={mid}")
+        img = cv2.imdecode(np.frombuffer(body, np.uint8), cv2.IMREAD_COLOR)
+        ru, rv = 1279 - int(round(u)), 719 - int(round(v))
+        px = img[rv - 12, ru - 12].astype(int)
+        check("재기 사진도 돌아간다 (판 보라가 돌린 자리에)", abs(px - np.array(CD.PLATE_BGR)).sum() < 200, str(px))
+        check("사진 글자는 왼쪽 위에 바로", img[8:34, 10:300].max() > 200 and img[-34:-8, -300:-10].max() < 200)
+        old_rev = res["rev"]
+        code, body = post(base + "/rotate", {"on": False})
+        code, st = get(base + f"/measure/state?id={mid}")[0], json.loads(get(base + f"/measure/state?id={mid}")[1])
+        check("돌리기를 끄면 재기 사진이 다시 그려진다", code == 200 and st["rotated"] is False and st["rev"] == old_rev + 1
+              and st["downhill_screen"] == want and abs(st["tilt_deg"] - res["tilt_deg"]) < 1e-6, str(st)[:200])
+        code, body = post(base + "/measure/tap", {"id": mid, "role": "plate", "x": 1 - u / 1279, "y": 1 - v / 719, "rev": old_rev})
+        check("바뀌기 전 사진에서 누른 것은 409 + 새 결과", code == 409 and "사진이 바뀌었습니다" in body["error"]
+              and body["result"]["rev"] == st["rev"], str(body)[:200])
+        code, res = post(base + "/measure/tap", {"id": mid, "role": "plate", "x": u / 1279, "y": v / 719, "rev": st["rev"]})
+        check("새 사진에서 누르면 된다", code == 200 and abs(res["tilt_deg"] - 20) < 0.3)
+        check("번호가 다르면 상태 404", get(base + "/measure/state?id=zzzz")[0] == 404)
+        post(base + "/rotate", {"on": True})
+        code, body = post(base + "/measure/save", {"id": mid, "label": "돌림"})
+        rec = json.load(open(os.path.join(body["saved"], "result.json"), encoding="utf-8"))
+        ov = cv2.imread(os.path.join(body["saved"], "overlay.jpg"))
+        raw = cv2.imread(os.path.join(body["saved"], "color.jpg"))
+        check("저장: rotated 표시, 겹친 그림은 돌린 것, 원본 사진은 그대로", rec["rotated"] is True
+              and abs(ov[rv - 12, ru - 12].astype(int) - np.array(CD.PLATE_BGR)).sum() < 200
+              and np.abs(raw.astype(int) - scene.color.astype(int)).max() < 12, str(rec["rotated"]))
+        check("돌리기 설정은 마지막 값으로", CW.load_settings(conf) == {"rotate180": True})
+
         httpd.shutdown()
         svc.close()
         check("닫으면 스레드가 끝난다", not svc.thread.is_alive())

@@ -9,6 +9,8 @@
     (그래야 OrbbecViewer 같은 다른 프로그램이 카메라를 쓸 수 있고, 평소에 PC 부하가 없다).
   - 카메라가 없거나 다른 프로그램이 잡고 있으면 화면에 그 사정을 글로 보여 주고 2초마다 다시 시도한다.
   - [사진 저장] 은 지금 화면 한 장을 ~/experiment_records/camera_snapshots/ 에 남긴다.
+  - [화면 180° 돌리기] 는 카메라가 거꾸로 달렸거나 반대쪽에서 볼 때 쓴다. 서버 설정이라 모든 기기에 같이 적용되고
+    (실시간, 저장 사진, 판 기울기 재기의 사진) ~/.config/my_robot_operator_tools/camera_web.json 에 남는다.
   - [판 기울기 재기] 는 깊이 영상을 찍어(약 10초, 그동안 실시간 화면은 멈춘다) 사진에서 누른 면을 평면으로
     맞춘다. 판과 기준면(테이블)을 누르면 둘 사이 각도·높이·내리막 방향이 나온다 (camera_depth.py).
     [기록 저장] 은 ~/experiment_records/camera_measure/<시각>/ 에 깊이 원본·사진·결과를 남긴다.
@@ -47,6 +49,7 @@ HOME = os.path.expanduser("~")
 LOG_FILE = os.path.join(HOME, ".cache", "my_robot_operator_tools", "camera_web.log")
 SNAP_DIR = os.path.join(HOME, "experiment_records", "camera_snapshots")
 MEASURE_DIR = os.path.join(HOME, "experiment_records", "camera_measure")
+SETTINGS_FILE = os.path.join(HOME, ".config", "my_robot_operator_tools", "camera_web.json")
 MEASURE_MSG = "깊이를 찍는 중입니다 (약 10초)"
 WIDTH, HEIGHT = 1280, 720
 STREAM_FPS = 10             # 브라우저로 보내는 속도 (로봇 제어와 같은 PC 라 낮게)
@@ -58,6 +61,26 @@ REOPEN_GRACE_S = 6.0        # 깊이를 찍은 뒤 영상 장치가 돌아올 �
 NAME_HINTS = ("orbbec", "gemini")
 ORBBEC_VENDOR = "2bc5"      # USB 제조사 번호
 BUSY_MSG = "카메라를 다른 프로그램이 쓰고 있습니다 (OrbbecViewer 를 닫으세요)"
+
+
+# ─────────────────────────── 설정 ───────────────────────────
+
+def load_settings(path=SETTINGS_FILE):
+    """{"rotate180": bool}. 파일이 없거나 깨졌으면 기본값."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return {"rotate180": d.get("rotate180") is True}
+    except (OSError, ValueError, AttributeError):
+        return {"rotate180": False}
+
+
+def save_settings(settings, path=SETTINGS_FILE):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(settings, f, ensure_ascii=False)
+    os.replace(tmp, path)
 
 
 # ─────────────────────────── 카메라 찾기·열기 ───────────────────────────
@@ -152,8 +175,9 @@ class CameraService:
     """보는 사람이 있을 때만 카메라를 열어 최신 JPEG 한 장을 들고 있는다."""
 
     def __init__(self, opener=open_capture, device=None, fps=STREAM_FPS,
-                 idle_release_s=IDLE_RELEASE_S, retry_s=RETRY_S, snap_dir=SNAP_DIR):
+                 idle_release_s=IDLE_RELEASE_S, retry_s=RETRY_S, snap_dir=SNAP_DIR, rotate180=False):
         self.opener, self.device = opener, device
+        self.rotate180 = bool(rotate180)    # 화면을 180° 돌린다 (시각 글자는 돌린 뒤에 찍어 바로 선다)
         self.period = 1.0 / fps
         self.idle_release_s, self.retry_s, self.snap_dir = idle_release_s, retry_s, snap_dir
         self.cond = threading.Condition()
@@ -213,7 +237,7 @@ class CameraService:
             age = time.monotonic() - self.frame_t if self.jpeg is not None else None
             return {"state": self.state, "live": live, "source": self.source,
                     "width": self.size[0], "height": self.size[1], "viewers": self.viewers,
-                    "age_s": None if age is None else round(age, 2)}
+                    "age_s": None if age is None else round(age, 2), "rotate180": self.rotate180}
 
     def save_snapshot(self):
         jpeg, why = self.latest()
@@ -310,6 +334,8 @@ class CameraService:
                     self.cap_open = False
                 self._failed("영상이 끊겼습니다 (다시 연결 중)")
                 continue
+            if self.rotate180:
+                frame = cv2.rotate(frame, cv2.ROTATE_180)
             h, w = frame.shape[:2]
             stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             cv2.putText(frame, stamp, (12, h - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
@@ -336,6 +362,10 @@ class MeasureBusy(Exception):
     pass
 
 
+class MeasureStale(Exception):
+    """누른 사진이 지금 사진과 다르다 (다른 기기가 면을 바꿨거나 화면을 돌렸다)."""
+
+
 class Measure:
     """깊이를 한 번 찍어 두고, 사진에서 누른 면(판·기준면)을 맞춰 비교한다. 한 번에 한 장면만 들고 있는다."""
 
@@ -346,6 +376,7 @@ class Measure:
         self.busy = threading.Lock()        # 찍기·누르기·저장은 한 번에 하나
         self.scene, self.id, self.planes, self.taps = None, None, {}, {}
         self.result, self.overlay, self.rev = None, None, 0
+        self.view_rot = False               # 지금 보여 주는 사진이 180° 돌린 것인가 (누른 자리를 되돌릴 때 쓴다)
 
     def _need(self, mid):
         if self.scene is None or mid != self.id:
@@ -370,8 +401,12 @@ class Measure:
         finally:
             self.busy.release()
 
-    def tap(self, mid, role, x, y):
-        """사진에서 누른 자리 (0~1 로 잰 가로·세로) 의 면을 role 로 잡는다."""
+    def tap(self, mid, role, x, y, rev=None):
+        """보여 준 사진에서 누른 자리 (0~1 로 잰 가로·세로) 의 면을 role 로 잡는다.
+
+        rev 는 누를 때 보고 있던 사진의 번호다. 그 사이 사진이 바뀌었으면(다른 기기가 눌렀거나 화면을 돌림)
+        누른 자리가 다른 곳을 가리키므로 거부한다 (MeasureStale).
+        """
         if role not in self.ROLES:
             raise CD.DepthError("역할은 plate 또는 ref")
         if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
@@ -379,6 +414,10 @@ class Measure:
         self._lock()
         try:
             self._need(mid)
+            if rev is not None and rev != self.rev:
+                raise MeasureStale("사진이 바뀌었습니다. 새 사진에서 다시 누르세요")
+            if self.view_rot:                               # 돌려서 보여 줬으면 원래 사진의 자리로 되돌린다
+                x, y = 1.0 - x, 1.0 - y
             h, w = self.scene.color.shape[:2]
             self.planes[role] = self.scene.plane_at(x * (w - 1), y * (h - 1), compact=(role == "plate"))
             self.taps[role] = [round(x, 4), round(y, 4)]
@@ -398,10 +437,24 @@ class Measure:
         finally:
             self.busy.release()
 
+    def rerender(self):
+        """화면 돌리기가 바뀌었을 때 사진을 다시 그린다 (재는 중이면 그쪽이 끝나며 새 설정으로 그린다)."""
+        if not self.busy.acquire(timeout=0.2):
+            return
+        try:
+            if self.scene is not None:
+                self._render()
+        finally:
+            self.busy.release()
+
+    def state(self, mid):
+        return self.result if (self.scene is not None and mid == self.id) else None
+
     def _render(self):
         import cv2
         sc, plate, ref = self.scene, self.planes.get("plate"), self.planes.get("ref")
-        res = {"id": self.id, "width": sc.color.shape[1], "height": sc.color.shape[0],
+        rot = bool(getattr(self.cam, "rotate180", False))
+        res = {"id": self.id, "width": sc.color.shape[1], "height": sc.color.shape[0], "rotated": rot,
                "at": sc.meta.get("at"), "frames": sc.meta.get("frames"),
                "noise_mm": sc.meta.get("temporal_noise_median_mm"), "has_level": sc.up is not None,
                "plate": plate and CD.plane_summary(sc, plate), "ref": ref and CD.plane_summary(sc, ref),
@@ -422,7 +475,7 @@ class Measure:
                 sc.tilt_from_level(plate), plate["rms"], plate["points"])
         if down is not None and (res["tilt_deg"] if plate and ref else sc.tilt_from_level(plate)) >= 0.5:
             a, b = sc.to_color(np.array([plate["tap"], plate["tap"] + 30.0 * down]))
-            ang = np.degrees(np.arctan2(b[1] - a[1], b[0] - a[0])) % 360
+            ang = (np.degrees(np.arctan2(b[1] - a[1], b[0] - a[0])) + (180 if rot else 0)) % 360
             res["downhill_screen"] = ARROWS[int((ang + 22.5) // 45) % 8]
         else:
             down = None                                     # 거의 평평하면 방향은 뜻이 없다
@@ -438,9 +491,13 @@ class Measure:
         if ref and (ref["distance_mm"] > 1200 or ref["rms"] > 3.0):
             res["warnings"].append("기준면이 카메라에서 %.0f cm 로 멀어 거칩니다 (잔차 %.1f mm). 판 가까이의 테이블 면을 "
                                    "기준으로 누르면 더 정확합니다" % (ref["distance_mm"] / 10, ref["rms"]))
-        img = CD.draw_overlay(sc, plate, ref, down, caption)
+        img = CD.draw_overlay(sc, plate, ref, down, "")
+        if rot:
+            img = cv2.rotate(img, cv2.ROTATE_180)
+        CD.put_caption(img, caption)
         ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
         self.overlay = buf.tobytes() if ok else None
+        self.view_rot = rot
         self.rev += 1
         res["rev"] = self.rev
         self.result = res
@@ -472,7 +529,9 @@ class Measure:
             with open(os.path.join(folder, "overlay.jpg"), "wb") as f:
                 f.write(self.overlay or b"")
             rec = dict(self.result, label=label, camera=self.scene.meta, saved_at=datetime.now().isoformat(timespec="seconds"),
-                       note="좌표는 깊이 카메라 기준 mm (로봇 좌표 아님). 수평 대비 기울기는 가속도계 값이라 대략 ±1°.",
+                       note="좌표는 깊이 카메라 기준 mm (로봇 좌표 아님). 수평 대비 기울기는 가속도계 값이라 대략 ±1°. "
+                            "taps 는 돌리기 전 원래 사진(color.jpg) 기준 0~1 좌표. rotated 가 참이면 overlay.jpg 와 "
+                            "downhill_screen 은 180° 돌린 화면 기준.",
                        settings={"tol_min_mm": CD.TOL_MIN_MM, "tol_k": CD.TOL_K, "tol_sigma_lo": CD.TOL_SIGMA_LO,
                                  "tol_sigma_hi": CD.TOL_SIGMA_HI, "erode_px": CD.ERODE_PX,
                                  "disc_margin_mm": CD.DISC_MARGIN_MM, "local_radius_mm": CD.LOCAL_RADIUS_MM,
@@ -489,7 +548,7 @@ class Measure:
 BOUNDARY = "frame"
 
 
-def make_handler(svc, key, lan_url, measure=None):
+def make_handler(svc, key, lan_url, measure=None, settings_path=None):
     class H(BaseHTTPRequestHandler):
         server_version = "CameraWeb/1"
         protocol_version = "HTTP/1.1"
@@ -562,6 +621,11 @@ def make_handler(svc, key, lan_url, measure=None):
                 if jpeg is None:
                     return self._send(404, {"error": "찍은 장면이 없습니다"})
                 return self._send(200, jpeg, "image/jpeg")
+            if path == "/measure/state" and measure is not None:
+                res = measure.state(q.get("id", ""))
+                if res is None:
+                    return self._send(404, {"error": "찍은 장면이 없습니다"})
+                return self._send(200, res)
             return self._send(404, {"error": "없는 주소"})
 
         def _body(self):
@@ -589,20 +653,38 @@ def make_handler(svc, key, lan_url, measure=None):
                     return self._send(200, {"saved": svc.save_snapshot()})
                 except (RuntimeError, OSError) as exc:
                     return self._send(503, {"error": str(exc)})
+            if path == "/rotate":
+                on = body.get("on")
+                if not isinstance(on, bool):
+                    return self._send(400, {"error": "on 은 true 또는 false"})
+                svc.rotate180 = on
+                kept = True
+                if settings_path:
+                    try:
+                        save_settings({"rotate180": on}, settings_path)
+                    except OSError:
+                        kept = False                        # 화면은 돌아가지만 다시 켜면 잊는다
+                if measure is not None:
+                    measure.rerender()
+                return self._send(200, {"rotate180": on, "kept": kept})
             if path.startswith("/measure/") and measure is not None:
                 try:
                     mid = str(body.get("id", ""))
                     if path == "/measure/capture":
                         return self._send(200, measure.capture())
                     if path == "/measure/tap":
+                        rev = body.get("rev")
                         return self._send(200, measure.tap(mid, str(body.get("role", "")),
-                                                           float(body.get("x", -1)), float(body.get("y", -1))))
+                                                           float(body.get("x", -1)), float(body.get("y", -1)),
+                                                           rev=None if rev is None else int(rev)))
                     if path == "/measure/clear":
                         return self._send(200, measure.clear(mid, str(body.get("role", ""))))
                     if path == "/measure/save":
                         return self._send(200, {"saved": measure.save(mid, str(body.get("label", "")))})
                 except MeasureBusy as exc:
                     return self._send(409, {"error": str(exc)})
+                except MeasureStale as exc:
+                    return self._send(409, {"error": str(exc), "result": measure.state(mid)})
                 except CD.DepthError as exc:
                     return self._send(422, {"error": str(exc)})
                 except (TypeError, ValueError) as exc:
@@ -613,9 +695,9 @@ def make_handler(svc, key, lan_url, measure=None):
     return H
 
 
-def make_server(svc, key, host="0.0.0.0", port=PORT, measure=None):
+def make_server(svc, key, host="0.0.0.0", port=PORT, measure=None, settings_path=None):
     lan_url = f"http://{lan_ip()}:{port}/?k={key}"
-    httpd = ThreadingHTTPServer((host, port), make_handler(svc, key, lan_url, measure))
+    httpd = ThreadingHTTPServer((host, port), make_handler(svc, key, lan_url, measure, settings_path))
     httpd.daemon_threads = True
     return httpd, lan_url
 
@@ -652,6 +734,7 @@ PAGE_HTML = """<!doctype html>
   button { font:inherit; font-size:15px; border:0; border-radius:10px; padding:10px 16px;
            background:var(--purple); color:#fff; cursor:pointer; }
   button.sub { background:#fff; color:var(--ink); border:1px solid var(--gray300); }
+  button.sub.active { border:2px solid var(--purple); background:#F5EEFA; padding:9px 15px; }
   button:disabled { opacity:.5; cursor:default; }
   .note { font-size:13px; color:var(--gray700); margin-top:10px; word-break:break-all; }
   #saved, #msaved { font-size:14px; color:var(--gray700); word-break:break-all; }
@@ -686,6 +769,7 @@ PAGE_HTML = """<!doctype html>
     <span class="pill" id="info" hidden></span>
     <button id="save">사진 저장</button>
     <button class="sub" id="full">전체 화면</button>
+    <button class="sub" id="rot">화면 180° 돌리기</button>
     <span id="saved"></span>
   </div>
   <div class="note">다른 기기에서 볼 주소: __LAN_URL__<br>
@@ -733,6 +817,7 @@ async function poll() {
     msg.hidden = s.live; if (!s.live) msg.textContent = starting ? '카메라를 켜는 중…' : s.state;
     info.hidden = !s.live;
     if (s.live) info.textContent = s.width + '×' + s.height + ' · 보는 기기 ' + s.viewers;
+    setRot(!!s.rotate180);
   } catch (e) {
     dot.className = 'dot bad'; state.textContent = '서버 연결 끊김';
     msg.hidden = false; msg.textContent = '로봇 PC 의 카메라 서버에 연결할 수 없습니다';
@@ -754,6 +839,25 @@ document.getElementById('full').onclick = () => {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) cam.src = ''; else { start(); poll(); }
 });
+let ROT = null;
+function setRot(on) {
+  if (ROT !== null && ROT !== on && typeof mrefresh === 'function') mrefresh();   // 다른 기기가 돌렸다
+  ROT = on;
+  const b = document.getElementById('rot');
+  b.classList.toggle('active', on);
+  b.textContent = on ? '화면 180° 돌림 (켜짐)' : '화면 180° 돌리기';
+}
+document.getElementById('rot').onclick = async (ev) => {
+  ev.target.disabled = true;
+  try {
+    const r = await fetch('/rotate?k=' + encodeURIComponent(K), {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({on: !ROT})});
+    const j = await r.json();
+    if (r.ok) { ROT = j.rotate180; setRot(ROT); mrefresh(); saved.textContent = j.kept ? '' : '돌렸지만 설정을 저장하지 못했습니다'; }
+    else saved.textContent = '돌리기 실패: ' + (j.error || r.status);
+  } catch (e) { saved.textContent = '돌리기 실패: 서버 연결 끊김'; }
+  ev.target.disabled = false;
+};
 start(); poll(); setInterval(poll, 2000);
 
 // ── 판 기울기 재기
@@ -764,8 +868,15 @@ async function mpost(path, body) {
   const r = await fetch(path + '?k=' + encodeURIComponent(K), {method: 'POST',
     headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
   let j = {}; try { j = await r.json(); } catch (e) {}
-  if (!r.ok) throw new Error(j.error || ('서버 오류 ' + r.status));
+  if (!r.ok) { const err = new Error(j.error || ('서버 오류 ' + r.status)); err.data = j; throw err; }
   return j;
+}
+async function mrefresh() {              // 화면을 돌렸거나 다른 기기가 바꿨을 때 사진·결과를 다시 받는다
+  if (!M.id) return;
+  try {
+    const r = await fetch('/measure/state?k=' + encodeURIComponent(K) + '&id=' + M.id, {cache: 'no-store'});
+    if (r.ok) mshow(await r.json());
+  } catch (e) {}
 }
 function mrole(role) {
   M.role = role;
@@ -829,11 +940,14 @@ $('mimg').onclick = async (ev) => {
   if (x < 0 || x > 1 || y < 0 || y > 1) return;
   M.busy = true; $('merr').textContent = ''; $('mbusy').textContent = '면을 찾는 중…';
   try {
-    const res = await mpost('/measure/tap', {id: M.id, role: M.role, x: x, y: y});
+    const res = await mpost('/measure/tap', {id: M.id, role: M.role, x: x, y: y, rev: M.res ? M.res.rev : null});
     mshow(res);
     if (M.role === 'plate' && !res.ref) { mrole('ref'); $('mbusy').textContent = '이제 기준면(테이블 윗면)을 누르세요'; }
     else $('mbusy').textContent = '다른 자리를 누르면 그 면으로 바뀝니다';
-  } catch (e) { $('merr').textContent = '⚠ ' + e.message; $('mbusy').textContent = ''; }
+  } catch (e) {
+    if (e.data && e.data.result) mshow(e.data.result);
+    $('merr').textContent = '⚠ ' + e.message; $('mbusy').textContent = '';
+  }
   M.busy = false;
 };
 $('msave').onclick = async () => {
@@ -853,8 +967,8 @@ $('mclose').onclick = () => { $('mwork').hidden = true; $('mbusy').textContent =
 
 def serve(port=PORT, host="0.0.0.0", device=None):
     key = load_key()
-    svc = CameraService(device=device)
-    httpd, lan_url = make_server(svc, key, host, port, measure=Measure(svc))
+    svc = CameraService(device=device, rotate180=load_settings()["rotate180"])
+    httpd, lan_url = make_server(svc, key, host, port, measure=Measure(svc), settings_path=SETTINGS_FILE)
     print(f"관제 카메라 웹: {lan_url}  (이 PC: http://localhost:{port}/?k={key})", flush=True)
     httpd.serve_forever()
 
