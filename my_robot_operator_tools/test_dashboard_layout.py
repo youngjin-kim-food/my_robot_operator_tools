@@ -10,7 +10,8 @@
      (Robot Launch 뒤 90초 안에 눌러야 하는 필수 단계라 '도구'에 숨으면 안 됨)
   2. 다음 단계 추천: 로봇 꺼짐·스토퍼 대기·관절 상태 없음 -> 켜기, MoveIt 꺼짐 -> MoveIt,
      교시가 이번 기동보다 오래됨 -> 베드, 아니면 실행. 대표(보라) 버튼은 지금 누를 차례일 때만
-  3. 모든 버튼·정지 버튼이 자기 명령으로 launch / stop (툭툭 조그 단축 포함)
+  3. 모든 버튼·정지 버튼이 자기 명령으로 launch / stop (툭툭 조그 단축 포함).
+     [관제 카메라] 는 camera_web.py --open 만 띄운다 (launch 의 로봇 검사를 안 거치고, 로봇이 꺼져도 켜져 있다)
   4. 띠를 누르면 그 단계 카드만. 처음엔 상태에 맞는 단계를 열고, **그 뒤로는 상태가 바뀌어도 카드를
      저절로 안 바꾼다** (MoveIt Launch 자리에 확인 없는 Bed Free ON 이 오던 사고). 추천은 '다음' 글자로만
   5. 상태 카드: 켜짐 = 초록, 꺼짐 = 진한 회색 (빨강 아님). Logging 은 '창'이라 열림/닫힘
@@ -164,6 +165,35 @@ calls.clear()
 gui._jog_quick.invoke()
 check("툭툭 조그 단축 = Joint Jog 와 같은 명령", calls == [("launch", "Joint Jog")], str(calls))
 
+opened = []
+
+
+class _FakePopen:
+    def __init__(self, *a, **k):
+        opened.append((a, k))
+
+
+subprocess.Popen = _FakePopen
+calls.clear()
+gui._camera_btn.invoke()
+subprocess.Popen = _blocked
+check("관제 카메라: camera_web.py --open 을 한 번 띄운다",
+      len(opened) == 1 and list(opened[0][0][0][1:]) == [L.CAMERA_WEB, "--open"]
+      and opened[0][1].get("start_new_session") is True, str(opened)[:200])
+check("관제 카메라: launch·stop·정지를 안 거친다", calls == [], str(calls))
+check("관제 카메라: 상태글로 알린다", "관제 카메라" in gui.status_var.get(), gui.status_var.get())
+check("관제 카메라 도구 파일이 있다", os.path.isfile(L.CAMERA_WEB), L.CAMERA_WEB)
+n_ran = len(ran)
+gui._camera_btn.invoke()                                    # 프로세스를 못 띄우는 경우
+del ran[n_ran:]
+check("관제 카메라: 못 띄우면 상태글로 알리고 창은 산다", "못 열었습니다" in gui.status_var.get() and not errors,
+      gui.status_var.get())
+refresh(robot=False)
+check("관제 카메라: 로봇이 꺼져 있어도 누를 수 있다", str(gui._camera_btn.cget("state")) == "normal")
+check("관제 카메라는 전체 정지 왼쪽 (정지 버튼이 맨 오른쪽)",
+      gui._camera_btn.master.pack_slaves()[0] is gui._camera_btn and len(gui._camera_btn.master.pack_slaves()) == 3)
+refresh(robot=True)
+
 print("4. 단계 띠")
 refresh(robot=True, moveit=False, hw="ready", stale=True)
 check("처음 열린 단계 = 지금 상태의 다음 단계 (로봇 켜짐, MoveIt 꺼짐 -> MoveIt)",
@@ -235,6 +265,9 @@ check("일반 버튼이 꺼지면 카드색 바탕", str(n.cget("state")) == "di
 n["state"] = "normal"
 check("btn['state'] = 'normal' 로 켜면 흰 바탕", n.cget("bg").lower() == L.WHITE.lower(), n.cget("bg"))
 refresh(robot=True)
+root.update_idletasks()
+hdr_w = gui._camera_btn.master.winfo_reqwidth()
+check("헤더 오른쪽 버튼 셋(관제 카메라·툭툭 조그·전체 정지)이 560 px 안", hdr_w <= 560, f"{hdr_w}px")
 check("툭툭 조그 단축 상태 = Joint Jog 상태",
       str(gui._jog_quick.cget("state")) == str(B["Joint Jog"].cget("state")))
 

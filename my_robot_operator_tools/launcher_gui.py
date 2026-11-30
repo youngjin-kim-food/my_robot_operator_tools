@@ -1101,6 +1101,9 @@ def primary_states(robot_ok, moveit_ok, hw, ext_gui_ok):
             "Joint Jog": hw_ok}
 
 COMMAND_BY_LABEL = {item["label"]: item for item in COMMANDS}
+
+# 관제 카메라 웹 (camera_web.py): 로봇·ROS 와 무관한 도구라 COMMANDS 에 넣지 않는다 (launch 의 로봇 검사를 안 거친다).
+CAMERA_WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera_web.py")
 JOINT_NAME_TO_IDX = {name: i for i, name in enumerate(JOINT_NAMES)}
 PLANNING_GROUP = "arm"
 BASE_LINK = "base_link"
@@ -3507,6 +3510,10 @@ class LauncherGui:
 
         right = tk.Frame(hdr, bg=BG_DARK)
         right.pack(side="right")
+        self._camera_btn = _btn(right, "관제 카메라", self.open_camera, font=FB(12), padx=18, pady=9)
+        self._camera_btn.pack(side="left", padx=(0, 12))
+        Tooltip(self._camera_btn, "관제 카메라의 실시간 화면과 [판 기울기 재기] 를 브라우저로 엽니다. "
+                                  "로봇이 꺼져 있어도 되고, 로봇을 움직이지 않습니다.")
         jog_item = COMMAND_BY_LABEL["Joint Jog"]
         self._jog_quick = _btn(right, "툭툭 조그", lambda it=jog_item: self.launch(it),
                                bg=LAVENDER_100, fg=PURPLE_800, hover_bg=LAVENDER_200,
@@ -4910,6 +4917,20 @@ class LauncherGui:
             except tk.TclError:
                 pass
         self._excalib_window = ExtruderCalibWindow(self.root, self)
+
+    def open_camera(self):
+        """관제 카메라 웹 화면을 브라우저로 연다 (서버가 없으면 camera_web.py 가 뒤에서 띄운다).
+
+        로봇·ROS 와 무관하다: 로봇이 꺼져 있어도 열리고, [ROS 전체 종료] 에도 안 죽는다.
+        """
+        if not os.path.isfile(CAMERA_WEB):
+            self.status_var.set("관제 카메라 도구(camera_web.py)가 없습니다"); return
+        try:
+            subprocess.Popen([sys.executable, CAMERA_WEB, "--open"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except Exception as exc:                            # noqa: BLE001  (못 열어도 대시보드는 살아야 한다)
+            self.status_var.set(f"관제 카메라를 못 열었습니다: {exc}"); return
+        self.status_var.set("관제 카메라: 브라우저로 여는 중 (휴대폰·다른 PC 용 주소는 그 페이지 아래에 있습니다)")
 
     def open_jog_window(self):
         if self._jog_window is not None:
