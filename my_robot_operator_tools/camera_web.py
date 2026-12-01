@@ -10,10 +10,12 @@
   - 카메라가 없거나 다른 프로그램이 잡고 있으면 화면에 그 사정을 글로 보여 주고 2초마다 다시 시도한다.
   - [사진 저장] 은 지금 화면 한 장을 ~/experiment_records/camera_snapshots/ 에 남긴다.
   - [화면 180° 돌리기] 는 카메라가 거꾸로 달렸거나 반대쪽에서 볼 때 쓴다. 서버 설정이라 모든 기기에 같이 적용되고
-    (실시간, 저장 사진, 판 기울기 재기의 사진) ~/.config/my_robot_operator_tools/camera_web.json 에 남는다.
-  - [판 기울기 재기] 는 깊이 영상을 찍어(약 10초, 그동안 실시간 화면은 멈춘다) 사진에서 누른 면을 평면으로
+    (실시간, 저장 사진, 깊이로 재기의 사진) ~/.config/my_robot_operator_tools/camera_web.json 에 남는다.
+  - [깊이로 재기] 는 깊이 영상을 찍어(약 10초, 그동안 실시간 화면은 멈춘다) 사진에서 누른 면을 평면으로
     맞춘다. 판과 기준면(테이블)을 누르면 둘 사이 각도·높이·내리막 방향이 나온다 (camera_depth.py).
     [기록 저장] 은 ~/experiment_records/camera_measure/<시각>/ 에 깊이 원본·사진·결과를 남긴다.
+    판을 누른 뒤 [높이 지도 만들기]: 판을 정면으로 편 높이 그림. 두 점을 누르면 그 선의 단면(높이·폭·단면적),
+    쌓인 부피, 3D 로 돌려 보기. 기록에는 높이 격자(heightmap.npy)와 판 좌표 점구름(cloud.ply)도 남는다.
 
 사용법:
     python3 camera_web.py --open     # 서버가 없으면 뒤에서 띄우고 브라우저를 연다
@@ -51,6 +53,7 @@ SNAP_DIR = os.path.join(HOME, "experiment_records", "camera_snapshots")
 MEASURE_DIR = os.path.join(HOME, "experiment_records", "camera_measure")
 SETTINGS_FILE = os.path.join(HOME, ".config", "my_robot_operator_tools", "camera_web.json")
 MEASURE_MSG = "깊이를 찍는 중입니다 (약 10초)"
+MAX_PROFILES = 8
 WIDTH, HEIGHT = 1280, 720
 STREAM_FPS = 10             # 브라우저로 보내는 속도 (로봇 제어와 같은 PC 라 낮게)
 JPEG_QUALITY = 70
@@ -353,7 +356,7 @@ class CameraService:
             cap.release()
 
 
-# ─────────────────────────── 판 기울기 재기 ───────────────────────────
+# ─────────────────────────── 깊이로 재기 (판 평면, 기울기, 높이 지도) ───────────────────────────
 
 ARROWS = "→↘↓↙←↖↑↗"            # 화면에서 0° = 오른쪽, 시계 방향 (화면 y 는 아래로 자란다)
 
@@ -377,6 +380,8 @@ class Measure:
         self.scene, self.id, self.planes, self.taps = None, None, {}, {}
         self.result, self.overlay, self.rev = None, None, 0
         self.view_rot = False               # 지금 보여 주는 사진이 180° 돌린 것인가 (누른 자리를 되돌릴 때 쓴다)
+        self.hmap, self.hmap_img, self.hmap_scale, self.hmap_hmax = None, None, 1, 0.0   # 높이 지도 (판 기준)
+        self.hmap_rev, self.profiles = 0, []                                              # 그은 선들
 
     def _need(self, mid):
         if self.scene is None or mid != self.id:
@@ -396,10 +401,99 @@ class Measure:
             finally:
                 self.cam.resume()
             self.scene, self.id, self.planes, self.taps = scene, secrets.token_hex(4), {}, {}
+            self._drop_hmap()
             self._render()
             return self.result
         finally:
             self.busy.release()
+
+    def _drop_hmap(self):
+        self.hmap, self.hmap_img, self.profiles = None, None, []
+
+    def _draw_hmap(self):
+        """높이 지도 그림을 다시 그린다 (그은 선과 번호 포함)."""
+        import cv2
+        img, self.hmap_scale, self.hmap_hmax = CD.render_height_map(self.hmap)
+        for k, pr in enumerate(self.profiles, 1):
+            a = tuple(int(round(v * self.hmap_scale)) for v in pr["p0"])
+            b = tuple(int(round(v * self.hmap_scale)) for v in pr["p1"])
+            cv2.line(img, a, b, (0, 0, 0), 4, cv2.LINE_AA)
+            cv2.line(img, a, b, (255, 255, 255), 2, cv2.LINE_AA)
+            cv2.circle(img, a, 5, (255, 255, 255), -1, cv2.LINE_AA)
+            cv2.putText(img, str(k), (a[0] + 8, a[1] - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
+            cv2.putText(img, str(k), (a[0] + 8, a[1] - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2, cv2.LINE_AA)
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        self.hmap_img = (buf.tobytes() if ok else None, img.shape[1], img.shape[0])
+        self.hmap_rev += 1
+
+    def make_hmap(self, mid):
+        """판 기준 높이 지도를 만든다 (판을 먼저 눌러야 한다)."""
+        self._lock()
+        try:
+            self._need(mid)
+            if "plate" not in self.planes:
+                raise CD.DepthError("판을 먼저 누르세요 (높이는 판에서 잰다)")
+            self.profiles = []
+            self.hmap = CD.height_map(self.scene, self.planes["plate"], rot180=bool(getattr(self.cam, "rotate180", False)))
+            self._draw_hmap()
+            self._render()
+            return self.result
+        finally:
+            self.busy.release()
+
+    def add_profile(self, mid, x0, y0, x1, y1, hrev=None):
+        """높이 지도 그림에서 누른 두 점 (그림 전체에 대한 0~1) 을 잇는 선의 단면."""
+        self._lock()
+        try:
+            self._need(mid)
+            if self.hmap is None:
+                raise CD.DepthError("높이 지도를 먼저 만드세요")
+            if hrev is not None and hrev != self.hmap_rev:
+                raise MeasureStale("높이 지도가 바뀌었습니다. 새 지도에서 다시 누르세요")
+            _, iw, ih = self.hmap_img
+            rows, cols = self.hmap["h"].shape
+            p0 = (x0 * iw / self.hmap_scale, y0 * ih / self.hmap_scale)
+            p1 = (x1 * iw / self.hmap_scale, y1 * ih / self.hmap_scale)
+            for px, py in (p0, p1):
+                if not (0 <= px <= cols - 1 and 0 <= py <= rows - 1):
+                    raise CD.DepthError("지도 밖(색 눈금)을 눌렀습니다")
+            sarr, harr = CD.profile(self.hmap, p0, p1)
+            met = CD.profile_metrics(sarr, harr)
+            pr = {"p0": [round(v, 2) for v in p0], "p1": [round(v, 2) for v in p1], "metrics": met,
+                  "s": [round(float(v), 3) for v in sarr],
+                  "h": [None if not np.isfinite(v) else round(float(v), 3) for v in harr]}
+            self.profiles = (self.profiles + [pr])[-MAX_PROFILES:]
+            self._draw_hmap()
+            self._render()
+            return self.result
+        finally:
+            self.busy.release()
+
+    def clear_profiles(self, mid):
+        self._lock()
+        try:
+            self._need(mid)
+            self.profiles = []
+            if self.hmap is not None:
+                self._draw_hmap()
+            self._render()
+            return self.result
+        finally:
+            self.busy.release()
+
+    def hmap_image(self, mid):
+        if self.scene is None or mid != self.id or self.hmap_img is None:
+            return None
+        return self.hmap_img[0]
+
+    def surface(self, mid):
+        if self.scene is None or mid != self.id or self.hmap is None:
+            return None
+        import cv2
+        sv = CD.surface_for_view(self.hmap)
+        lut = cv2.applyColorMap(np.arange(0, 256, 8, dtype=np.uint8).reshape(-1, 1), cv2.COLORMAP_TURBO)
+        sv["lut"] = [[int(c[2]), int(c[1]), int(c[0])] for c in lut[:, 0]]       # RGB 32단계
+        return sv
 
     def tap(self, mid, role, x, y, rev=None):
         """보여 준 사진에서 누른 자리 (0~1 로 잰 가로·세로) 의 면을 role 로 잡는다.
@@ -421,6 +515,8 @@ class Measure:
             h, w = self.scene.color.shape[:2]
             self.planes[role] = self.scene.plane_at(x * (w - 1), y * (h - 1), compact=(role == "plate"))
             self.taps[role] = [round(x, 4), round(y, 4)]
+            if role == "plate":
+                self._drop_hmap()                           # 높이의 기준(판 평면)이 바뀌었다
             self._render()
             return self.result
         finally:
@@ -432,6 +528,8 @@ class Measure:
             self._need(mid)
             self.planes.pop(role, None)
             self.taps.pop(role, None)
+            if role == "plate":
+                self._drop_hmap()
             self._render()
             return self.result
         finally:
@@ -454,6 +552,10 @@ class Measure:
         import cv2
         sc, plate, ref = self.scene, self.planes.get("plate"), self.planes.get("ref")
         rot = bool(getattr(self.cam, "rotate180", False))
+        if self.hmap is not None and self.hmap["rot180"] != rot:        # 화면을 돌렸다: 지도도 같은 방향으로 다시
+            self.profiles = []
+            self.hmap = CD.height_map(sc, plate, rot180=rot)
+            self._draw_hmap()
         res = {"id": self.id, "width": sc.color.shape[1], "height": sc.color.shape[0], "rotated": rot,
                "at": sc.meta.get("at"), "frames": sc.meta.get("frames"),
                "noise_mm": sc.meta.get("temporal_noise_median_mm"), "has_level": sc.up is not None,
@@ -488,6 +590,29 @@ class Measure:
             if plate["rms"] > 1.5:
                 res["warnings"].append("판 맞춤 잔차가 %.1f mm 로 큽니다 (면이 반짝이거나 평평하지 않거나 멉니다)"
                                        % plate["rms"])
+        res["hmap"], res["profiles"] = None, []
+        if self.hmap is not None:
+            hm = self.hmap
+            res["hmap"] = {"rev": self.hmap_rev, "img_w": self.hmap_img[1], "img_h": self.hmap_img[2],
+                           "grid_mm": hm["g"], "color_max_mm": self.hmap_hmax, "noise_mm": round(hm["noise_mm"], 3),
+                           "foot_mm": round(hm["foot_mm"], 3), "volume_mm3": round(hm["volume_mm3"], 1),
+                           "area_mm2": round(hm["area_mm2"], 1), "max_mm": round(hm["max_mm"], 2),
+                           "filled": round(hm["filled"], 3), "view_deg": round(hm["view_deg"], 1),
+                           "size_mm": [round((hm["h"].shape[1] - 1) * hm["g"], 1), round((hm["h"].shape[0] - 1) * hm["g"], 1)]}
+            res["profiles"] = [{"p0": pr["p0"], "p1": pr["p1"], "metrics": pr["metrics"], "s": pr["s"], "h": pr["h"]}
+                               for pr in self.profiles]
+            if hm["view_deg"] > 20:
+                res["warnings"].append("카메라가 판을 정면에서 %.0f° 비껴 봅니다. 높은 것 뒤쪽이 가려져 폭·부피가 실제보다 "
+                                       "작게 나옵니다 (높이 2 mm 면 약 %.1f mm 가 가려짐). 판 정면 가까이에서 찍으세요"
+                                       % (hm["view_deg"], 2.0 * np.tan(np.radians(hm["view_deg"]))))
+            if hm["noise_mm"] > 0.3:
+                res["warnings"].append("판 높이 잡음이 %.2f mm 입니다. %.1f mm 보다 낮은 것은 구분하지 못합니다. "
+                                       "더 가까이(20~30 cm)에서 찍으면 줄어듭니다" % (hm["noise_mm"], hm["foot_mm"]))
+            if hm["g"] >= 1.0:
+                res["warnings"].append("카메라가 멀어 지도 한 칸이 1 mm 입니다. 폭 3~4 mm 인 압출선은 서너 칸뿐입니다")
+            if hm["filled"] < 0.9:
+                res["warnings"].append("판의 %.0f%% 에서 높이를 못 쟀습니다 (가려짐·반짝임). 지도의 회색이 못 잰 곳입니다"
+                                       % (100 * (1 - hm["filled"])))
         if ref and (ref["distance_mm"] > 1200 or ref["rms"] > 3.0):
             res["warnings"].append("기준면이 카메라에서 %.0f cm 로 멀어 거칩니다 (잔차 %.1f mm). 판 가까이의 테이블 면을 "
                                    "기준으로 누르면 더 정확합니다" % (ref["distance_mm"] / 10, ref["rms"]))
@@ -528,10 +653,17 @@ class Measure:
             cv2.imwrite(os.path.join(folder, "color.jpg"), self.scene.color, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
             with open(os.path.join(folder, "overlay.jpg"), "wb") as f:
                 f.write(self.overlay or b"")
+            if self.hmap is not None:                       # 높이 지도: 격자 원본, 그림, 판 좌표 점구름
+                np.save(os.path.join(folder, "heightmap.npy"), self.hmap["h"])
+                with open(os.path.join(folder, "heightmap.jpg"), "wb") as f:
+                    f.write(self.hmap_img[0] or b"")
+                CD.write_ply(os.path.join(folder, "cloud.ply"), self.scene, self.hmap)
             rec = dict(self.result, label=label, camera=self.scene.meta, saved_at=datetime.now().isoformat(timespec="seconds"),
                        note="좌표는 깊이 카메라 기준 mm (로봇 좌표 아님). 수평 대비 기울기는 가속도계 값이라 대략 ±1°. "
                             "taps 는 돌리기 전 원래 사진(color.jpg) 기준 0~1 좌표. rotated 가 참이면 overlay.jpg 와 "
-                            "downhill_screen 은 180° 돌린 화면 기준.",
+                            "downhill_screen 은 180° 돌린 화면 기준. heightmap.npy 는 판에서의 높이 [mm] 격자 "
+                            "(칸 크기 hmap.grid_mm, NaN = 못 잰 곳), profiles 의 p0·p1 은 그 격자의 (열, 행). "
+                            "cloud.ply 는 판 좌표 점구름 (x 오른쪽, y 아래, z 높이, mm).",
                        settings={"tol_min_mm": CD.TOL_MIN_MM, "tol_k": CD.TOL_K, "tol_sigma_lo": CD.TOL_SIGMA_LO,
                                  "tol_sigma_hi": CD.TOL_SIGMA_HI, "erode_px": CD.ERODE_PX,
                                  "disc_margin_mm": CD.DISC_MARGIN_MM, "local_radius_mm": CD.LOCAL_RADIUS_MM,
@@ -606,11 +738,12 @@ def make_handler(svc, key, lan_url, measure=None, settings_path=None):
             if not self._authed(q):
                 return self._send(401, LOCKED_HTML, "text/html; charset=utf-8")
             if path == "/":
-                return self._send(200, PAGE_HTML.replace("__LAN_URL__", lan_url), "text/html; charset=utf-8")
+                return self._send(200, PAGE_HTML.replace("__LAN_URL__", lan_url).replace("__UI__", UI_VERSION),
+                                  "text/html; charset=utf-8")
             if path == "/stream.mjpg":
                 return self._stream()
             if path == "/status":                    # 상태만 본다 (카메라를 켜 두는 건 영상 연결이다)
-                return self._send(200, svc.status())
+                return self._send(200, dict(svc.status(), ui=UI_VERSION))
             if path == "/snapshot.jpg":
                 jpeg, why = svc.latest()
                 if jpeg is None:
@@ -621,6 +754,16 @@ def make_handler(svc, key, lan_url, measure=None, settings_path=None):
                 if jpeg is None:
                     return self._send(404, {"error": "찍은 장면이 없습니다"})
                 return self._send(200, jpeg, "image/jpeg")
+            if path == "/measure/heightmap.jpg" and measure is not None:
+                jpeg = measure.hmap_image(q.get("id", ""))
+                if jpeg is None:
+                    return self._send(404, {"error": "높이 지도가 없습니다"})
+                return self._send(200, jpeg, "image/jpeg")
+            if path == "/measure/surface.json" and measure is not None:
+                sv = measure.surface(q.get("id", ""))
+                if sv is None:
+                    return self._send(404, {"error": "높이 지도가 없습니다"})
+                return self._send(200, sv)
             if path == "/measure/state" and measure is not None:
                 res = measure.state(q.get("id", ""))
                 if res is None:
@@ -679,6 +822,16 @@ def make_handler(svc, key, lan_url, measure=None, settings_path=None):
                                                            rev=None if rev is None else int(rev)))
                     if path == "/measure/clear":
                         return self._send(200, measure.clear(mid, str(body.get("role", ""))))
+                    if path == "/measure/heightmap":
+                        return self._send(200, measure.make_hmap(mid))
+                    if path == "/measure/profile":
+                        hrev = body.get("hrev")
+                        return self._send(200, measure.add_profile(
+                            mid, float(body.get("x0", -1)), float(body.get("y0", -1)),
+                            float(body.get("x1", -1)), float(body.get("y1", -1)),
+                            hrev=None if hrev is None else int(hrev)))
+                    if path == "/measure/profile_clear":
+                        return self._send(200, measure.clear_profiles(mid))
                     if path == "/measure/save":
                         return self._send(200, {"saved": measure.save(mid, str(body.get("label", "")))})
                 except MeasureBusy as exc:
@@ -752,6 +905,12 @@ PAGE_HTML = """<!doctype html>
   .res td { padding:5px 4px; border-top:1px solid var(--gray100); vertical-align:top; }
   .res td:first-child { color:var(--gray700); white-space:nowrap; width:1%; padding-right:14px; }
   .warn { color:var(--coral); font-size:14px; margin-top:6px; }
+  #hview { background:#EEEEF1; aspect-ratio:auto; }
+  #himg { cursor:crosshair; touch-action:manipulation; }
+  .pin { position:absolute; width:14px; height:14px; border-radius:50%; background:#fff; border:3px solid #171717;
+         transform:translate(-50%,-50%); pointer-events:none; }
+  canvas.plot { width:100%; background:#fff; border-radius:12px; margin-top:12px; display:block; }
+  #hcanvas { touch-action:none; cursor:grab; }
   .sw { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:6px; vertical-align:-1px; }
   input[type=text] { font:inherit; font-size:15px; padding:9px 10px; border:1px solid var(--gray300);
                      border-radius:10px; min-width:0; flex:1 1 140px; max-width:260px; }
@@ -759,6 +918,7 @@ PAGE_HTML = """<!doctype html>
 </style></head>
 <body><div class="bar"></div><main>
 <h1>관제 카메라</h1>
+<div class="warn" id="uinote" hidden>서버가 새 버전으로 바뀌었습니다. <button class="sub" onclick="location.reload()">새로고침</button></div>
 <div class="card">
   <div class="view" id="view">
     <img id="cam" alt="카메라 화면">
@@ -777,19 +937,32 @@ PAGE_HTML = """<!doctype html>
 </div>
 
 <div class="card" id="mcard">
-  <h2>판 기울기 재기</h2>
-  <div class="note" style="margin-top:0">카메라가 판과 기준면(테이블)을 함께 보게 두고 누르세요 (판에서 40~80 cm 가 좋습니다).
-  깊이를 찍는 약 10초 동안 실시간 화면이 멈춥니다. 찍은 사진에서 면을 누르면 그 면을 평면으로 맞춥니다.
-  판은 가운데를 누르세요: 보라색 원 안의 점으로 재고, 흰 테두리는 같은 평면으로 보인 영역 전체입니다.</div>
-  <div class="row"><button id="mstart">판 기울기 재기</button><span id="mbusy" class="note" style="margin:0"></span></div>
+  <h2>깊이로 재기</h2>
+  <div class="note" style="margin-top:0">깊이 영상을 찍어 판 위에 쌓인 것의 높이·폭·부피를 잽니다 (찍는 약 10초 동안 실시간 화면이 멈춥니다).
+  ① 찍은 사진에서 판의 <b>빈 곳</b>을 누르면 그 면이 높이의 기준이 됩니다 (보라색 원 안의 점으로 평면을 맞춥니다).
+  이어서 [높이 지도 만들기]. 압출선처럼 낮은 것을 재려면 카메라를 판 <b>정면 20~30 cm</b> 에 두세요.
+  ② 기준면(테이블)까지 누르면 판의 기울기도 나옵니다.</div>
+  <div class="row"><button id="mstart">깊이 찍기</button><span id="mbusy" class="note" style="margin:0"></span></div>
   <div id="mwork" hidden>
     <div class="steps">
-      <button class="role on" data-role="plate">① 판 윗면 누르기</button>
-      <button class="role" data-role="ref">② 기준면(테이블) 누르기</button>
+      <button class="role on" data-role="plate">① 판의 빈 곳 누르기</button>
+      <button class="role" data-role="ref">② 기준면 누르기 (기울기를 볼 때)</button>
     </div>
     <div class="view"><img id="mimg" alt="찍은 사진"><div class="msg" id="mmsg" hidden></div></div>
     <div class="warn" id="merr"></div>
     <div class="res" id="mres" hidden></div>
+    <div class="row"><button class="sub" id="hmake" hidden>높이 지도 만들기</button>
+      <span class="note" id="hnote" style="margin:0"></span></div>
+    <div id="hwork" hidden>
+      <div class="note" style="margin-top:8px">판을 정면으로 편 그림입니다. 색은 판에서의 높이, 회색은 못 잰 곳, 흰 테두리는 판입니다.
+      두 점을 누르면 그 선의 단면(높이·폭·단면적)이 나옵니다. 압출선은 가로질러 긋고, 선은 판 위에서 시작해 판 위에서 끝내세요.</div>
+      <div class="view" id="hview"><img id="himg" alt="높이 지도"><div class="pin" id="hpin" hidden></div></div>
+      <div class="res" id="hres"></div>
+      <canvas class="plot" id="hchart" width="900" height="260"></canvas>
+      <div class="row"><button class="sub" id="hclear">선 지우기</button><button class="sub" id="h3d">3D 로 보기</button>
+        <label class="note" id="hexl" style="margin:0" hidden>높이 과장 <input type="range" id="hex" min="1" max="10" value="3"></label></div>
+      <canvas class="plot" id="hcanvas" width="900" height="520" hidden></canvas>
+    </div>
     <div class="row">
       <input type="text" id="mlabel" placeholder="이름표 (예: 쐐기20도)" maxlength="40">
       <button id="msave">기록 저장</button>
@@ -801,6 +974,8 @@ PAGE_HTML = """<!doctype html>
 </main>
 <script>
 const K = new URLSearchParams(location.search).get('k') || '';
+const UI = '__UI__';
+let DOWN = false;
 const cam = document.getElementById('cam'), msg = document.getElementById('msg');
 const dot = document.getElementById('dot'), state = document.getElementById('state');
 const info = document.getElementById('info'), saved = document.getElementById('saved');
@@ -811,6 +986,8 @@ async function poll() {
   try {
     const r = await fetch('/status?k=' + encodeURIComponent(K), {cache:'no-store'});
     const s = await r.json();
+    if (DOWN) { DOWN = false; start(); }                  // 서버가 돌아왔다: 끊긴 영상을 다시 잇는다
+    if (s.ui && s.ui !== UI) document.getElementById('uinote').hidden = false;
     const starting = s.state === '꺼짐' || s.state.startsWith('카메라를 켜는 중');
     dot.className = 'dot ' + (s.live ? 'on' : (starting ? '' : 'bad'));
     state.textContent = s.live ? '켜짐' : (starting ? '켜는 중' : s.state);
@@ -819,6 +996,7 @@ async function poll() {
     if (s.live) info.textContent = s.width + '×' + s.height + ' · 보는 기기 ' + s.viewers;
     setRot(!!s.rotate180);
   } catch (e) {
+    DOWN = true;
     dot.className = 'dot bad'; state.textContent = '서버 연결 끊김';
     msg.hidden = false; msg.textContent = '로봇 PC 의 카메라 서버에 연결할 수 없습니다';
   }
@@ -860,7 +1038,7 @@ document.getElementById('rot').onclick = async (ev) => {
 };
 start(); poll(); setInterval(poll, 2000);
 
-// ── 판 기울기 재기
+// ── 깊이로 재기
 const M = {id: null, role: 'plate', res: null, busy: false};
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -894,6 +1072,7 @@ function mshow(res) {
   M.res = res; M.id = res.id;
   $('mimg').src = '/measure/image.jpg?k=' + encodeURIComponent(K) + '&id=' + res.id + '&r=' + res.rev;
   document.querySelectorAll('button.role').forEach((b) => b.classList.toggle('done', !!res[b.dataset.role]));
+  hshow(res);
   const box = $('mres');
   if (!res.plate && !res.ref) { box.hidden = true; return; }
   let h = '';
@@ -925,7 +1104,7 @@ async function mcapture() {
     const res = await mpost('/measure/capture');
     $('mwork').hidden = false; $('mstart').textContent = '다시 찍기';
     mrole('plate'); mshow(res);
-    $('mbusy').textContent = '사진에서 판 윗면을 누르세요';
+    $('mbusy').textContent = '사진에서 판의 빈 곳을 누르세요';
   } catch (e) { $('mbusy').textContent = '실패: ' + e.message; }
   M.busy = false; $('mstart').disabled = false;
 }
@@ -942,7 +1121,7 @@ $('mimg').onclick = async (ev) => {
   try {
     const res = await mpost('/measure/tap', {id: M.id, role: M.role, x: x, y: y, rev: M.res ? M.res.rev : null});
     mshow(res);
-    if (M.role === 'plate' && !res.ref) { mrole('ref'); $('mbusy').textContent = '이제 기준면(테이블 윗면)을 누르세요'; }
+    if (M.role === 'plate' && !res.ref) { mrole('ref'); $('mbusy').textContent = '[높이 지도 만들기] 를 누르거나, 기울기를 보려면 기준면(테이블)을 누르세요'; }
     else $('mbusy').textContent = '다른 자리를 누르면 그 면으로 바뀝니다';
   } catch (e) {
     if (e.data && e.data.result) mshow(e.data.result);
@@ -959,8 +1138,182 @@ $('msave').onclick = async () => {
   } catch (e) { $('msaved').textContent = '저장 실패: ' + e.message; }
   M.busy = false;
 };
-$('mclose').onclick = () => { $('mwork').hidden = true; $('mbusy').textContent = ''; $('mstart').textContent = '판 기울기 재기'; };
+$('mclose').onclick = () => { $('mwork').hidden = true; $('mbusy').textContent = ''; $('mstart').textContent = '깊이 찍기'; };
+
+// ── 높이 지도: 판을 정면으로 편 그림, 선을 그으면 단면, 3D 로 돌려 보기
+const H = {p0: null, surf: null, surfKey: '', yaw: -0.5, el: 0.95, ex: 3, drag: null};
+const LINE_COLORS = ['#9558B2', '#3C91BE', '#43B66F', '#EF9231', '#EB5548', '#31485E', '#69328A', '#4A515A'];
+function hshow(res) {
+  const hm = res.hmap;
+  $('hmake').hidden = !res.plate;
+  $('hmake').textContent = hm ? '높이 지도 다시 만들기' : '높이 지도 만들기';
+  H.p0 = null; $('hpin').hidden = true;
+  if (!hm) { $('hwork').hidden = true; H.surf = null; H.surfKey = ''; return; }
+  $('hwork').hidden = false;
+  const img = $('himg');
+  img.onload = () => { $('hview').style.aspectRatio = img.naturalWidth + ' / ' + img.naturalHeight; };
+  img.src = '/measure/heightmap.jpg?k=' + encodeURIComponent(K) + '&id=' + res.id + '&r=' + hm.rev;
+  let h = '<table>';
+  h += '<tr><td>쌓인 것</td><td>부피 ' + (hm.volume_mm3 / 1000).toFixed(2) + ' mL (' + hm.volume_mm3.toFixed(0) +
+       ' mm³) · 넓이 ' + hm.area_mm2.toFixed(0) + ' mm² · 가장 높은 곳 ' + hm.max_mm.toFixed(2) + ' mm</td></tr>';
+  h += '<tr><td>지도</td><td>' + hm.size_mm[0].toFixed(0) + '×' + hm.size_mm[1].toFixed(0) + ' mm · 한 칸 ' + hm.grid_mm +
+       ' mm · 판 높이 잡음 ' + hm.noise_mm.toFixed(2) + ' mm (' + hm.foot_mm.toFixed(2) + ' mm 보다 높아야 셉니다) · 보는 각도 ' +
+       hm.view_deg.toFixed(0) + '°</td></tr>';
+  res.profiles.forEach((p, i) => {
+    const m = p.metrics;
+    let t;
+    if (m.width_half_mm === null) {
+      t = '바닥 잡음과 구분되는 것이 없습니다 (가장 높은 곳 ' + m.peak_mm.toFixed(2) + ' mm, 길이 ' + m.length_mm.toFixed(1) + ' mm)';
+    } else {
+      t = '높이 <b>' + m.peak_mm.toFixed(2) + ' mm</b>' + (m.plateau_mm !== null ? ' (윗면 ' + m.plateau_mm.toFixed(2) + ')' : '') +
+          ' · 폭 <b>' + m.width_half_mm.toFixed(2) + ' mm</b> (반높이), ' + m.width_base_mm.toFixed(2) + ' mm (바닥) · 단면적 ' +
+          m.area_mm2.toFixed(2) + ' mm²';
+      if (m.hidden_mm > 0.3) t += ' <span style="color:var(--coral)">· 가려진 구간 ' + m.hidden_mm.toFixed(1) +
+                                  ' mm (폭·단면적은 그만큼 더 클 수 있음)</span>';
+    }
+    h += '<tr><td><span class="sw" style="background:' + LINE_COLORS[i % 8] + '"></span>선 ' + (i + 1) + '</td><td>' + t + '</td></tr>';
+  });
+  $('hres').innerHTML = h + '</table>';
+  hchart(res.profiles);
+  if (!$('hcanvas').hidden) hload3d();
+}
+function fitCanvas(c, hpx) {
+  const dpr = window.devicePixelRatio || 1, w = Math.max(300, c.clientWidth || 900);
+  c.width = Math.round(w * dpr); c.height = Math.round(hpx * dpr); c.style.height = hpx + 'px';
+  const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return [g, w, hpx];
+}
+function hchart(profiles) {
+  const c = $('hchart');
+  c.hidden = !profiles.length;
+  if (!profiles.length) return;
+  const [g, W, Hh] = fitCanvas(c, 260);
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, Hh);
+  let smax = 1, hmin = -0.5, hmax = 1;
+  for (const p of profiles) {
+    smax = Math.max(smax, p.s[p.s.length - 1]);
+    for (const v of p.h) if (v !== null) { hmin = Math.min(hmin, v - p.metrics.base_mm); hmax = Math.max(hmax, v - p.metrics.base_mm); }
+  }
+  hmax += 0.3;
+  const L = 44, R = 12, T = 12, B = 30, X = (s) => L + s / smax * (W - L - R), Y = (v) => T + (hmax - v) / (hmax - hmin) * (Hh - T - B);
+  g.strokeStyle = '#D5D7DB'; g.fillStyle = '#4A515A'; g.font = '12px sans-serif'; g.lineWidth = 1;
+  const ystep = hmax - hmin > 6 ? 2 : hmax - hmin > 3 ? 1 : 0.5;
+  for (let v = Math.ceil(hmin / ystep) * ystep; v <= hmax; v += ystep) {
+    g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(W - R, Y(v)); g.stroke(); g.fillText(v.toFixed(1), 6, Y(v) + 4);
+  }
+  const xstep = smax > 60 ? 20 : smax > 30 ? 10 : smax > 12 ? 5 : 2;
+  for (let v = 0; v <= smax; v += xstep) { g.fillText(String(v), X(v) - 6, Hh - 10); }
+  g.fillText('mm', W - 28, Hh - 10); g.fillText('높이 mm', 6, 12);
+  g.strokeStyle = '#171717'; g.beginPath(); g.moveTo(L, Y(0)); g.lineTo(W - R, Y(0)); g.stroke();
+  profiles.forEach((p, i) => {
+    g.strokeStyle = LINE_COLORS[i % 8]; g.lineWidth = 2; g.beginPath();
+    let pen = false;
+    for (let k = 0; k < p.s.length; k++) {
+      if (p.h[k] === null) { pen = false; continue; }
+      const x = X(p.s[k]), y = Y(p.h[k] - p.metrics.base_mm);
+      if (pen) g.lineTo(x, y); else g.moveTo(x, y);
+      pen = true;
+    }
+    g.stroke();
+  });
+}
+async function hload3d() {
+  if (!M.res || !M.res.hmap) return;
+  const key = M.id + ':' + M.res.hmap.rev;
+  if (H.surfKey !== key) {
+    try {
+      const r = await fetch('/measure/surface.json?k=' + encodeURIComponent(K) + '&id=' + M.id, {cache: 'no-store'});
+      if (!r.ok) return;
+      H.surf = await r.json(); H.surfKey = key;
+    } catch (e) { return; }
+  }
+  hdraw();
+}
+function hdraw() {
+  const S = H.surf, c = $('hcanvas');
+  if (!S || c.hidden) return;
+  const [g, W, Hh] = fitCanvas(c, Math.min(560, Math.max(320, Math.round((c.clientWidth || 900) * 0.6))));
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, Hh);
+  const cy = Math.cos(H.yaw), sy = Math.sin(H.yaw), ce = Math.cos(H.el), se = Math.sin(H.el);
+  const sc = 0.92 * Math.min(W, Hh * 1.5) / (Math.hypot(S.nx, S.ny) * S.step_mm);
+  const pts = [];
+  for (let iy = 0; iy < S.ny; iy++) for (let ix = 0; ix < S.nx; ix++) {
+    const hv = S.h[iy * S.nx + ix];
+    if (hv === null) continue;
+    const x = (ix - S.nx / 2) * S.step_mm, y = (iy - S.ny / 2) * S.step_mm, z = Math.max(hv, -1) * H.ex;
+    const xr = x * cy - y * sy, yr = x * sy + y * cy;
+    pts.push([yr * ce + z * se, W / 2 + xr * sc, Hh / 2 + (yr * se - z * ce) * sc, hv]);
+  }
+  pts.sort((a, b) => a[0] - b[0]);                       // 먼 것부터 그려 가까운 것이 덮는다
+  const ps = Math.max(2, Math.ceil(S.step_mm * sc) + 1);
+  for (const p of pts) {
+    const col = S.lut[Math.min(31, Math.max(0, Math.floor(p[3] / S.hmax * 31.999)))];
+    g.fillStyle = 'rgb(' + col[0] + ',' + col[1] + ',' + col[2] + ')';
+    g.fillRect(p[1] - ps / 2, p[2] - ps / 2, ps, ps);
+  }
+  g.fillStyle = '#4A515A'; g.font = '12px sans-serif';
+  g.fillText('끌어서 돌리기 · 높이 ' + H.ex + '배 과장 · 색 눈금 0~' + S.hmax + ' mm', 10, Hh - 10);
+}
+$('hmake').onclick = async () => {
+  if (M.busy || !M.id) return;
+  M.busy = true; $('hnote').textContent = '높이 지도를 만드는 중…';
+  try { mshow(await mpost('/measure/heightmap', {id: M.id})); $('hnote').textContent = '지도에서 두 점을 누르면 단면이 나옵니다'; }
+  catch (e) { $('hnote').textContent = '⚠ ' + e.message; }
+  M.busy = false;
+};
+$('himg').onclick = async (ev) => {
+  if (M.busy || !M.id || !M.res || !M.res.hmap) return;
+  const r = $('himg').getBoundingClientRect();
+  const x = (ev.clientX - r.left) / r.width, y = (ev.clientY - r.top) / r.height;
+  if (x < 0 || x > 1 || y < 0 || y > 1) return;
+  if (!H.p0) {
+    H.p0 = {x: x, y: y};
+    const pin = $('hpin'); pin.style.left = (x * 100) + '%'; pin.style.top = (y * 100) + '%'; pin.hidden = false;
+    $('hnote').textContent = '끝점을 누르세요';
+    return;
+  }
+  M.busy = true;
+  const p0 = H.p0;
+  try {
+    const res = await mpost('/measure/profile', {id: M.id, x0: p0.x, y0: p0.y, x1: x, y1: y, hrev: M.res.hmap.rev});
+    mshow(res); $('hnote').textContent = '선을 더 그을 수 있습니다 (최대 8개)';
+  } catch (e) {
+    if (e.data && e.data.result) mshow(e.data.result); else { H.p0 = null; $('hpin').hidden = true; }
+    $('hnote').textContent = '⚠ ' + e.message;
+  }
+  M.busy = false;
+};
+$('hclear').onclick = async () => {
+  if (M.busy || !M.id) return;
+  M.busy = true;
+  try { mshow(await mpost('/measure/profile_clear', {id: M.id})); $('hnote').textContent = ''; } catch (e) { $('hnote').textContent = '⚠ ' + e.message; }
+  M.busy = false;
+};
+$('h3d').onclick = () => {
+  const c = $('hcanvas');
+  c.hidden = !c.hidden; $('hexl').hidden = c.hidden;
+  $('h3d').textContent = c.hidden ? '3D 로 보기' : '3D 닫기';
+  if (!c.hidden) hload3d();
+};
+$('hex').oninput = (ev) => { H.ex = Number(ev.target.value); hdraw(); };
+(function () {
+  const c = $('hcanvas');
+  c.addEventListener('pointerdown', (ev) => { H.drag = {x: ev.clientX, y: ev.clientY}; c.setPointerCapture(ev.pointerId); c.style.cursor = 'grabbing'; });
+  c.addEventListener('pointermove', (ev) => {
+    if (!H.drag) return;
+    H.yaw += (ev.clientX - H.drag.x) * 0.01;
+    H.el = Math.min(1.5708, Math.max(0.15, H.el + (ev.clientY - H.drag.y) * 0.01));
+    H.drag = {x: ev.clientX, y: ev.clientY};
+    hdraw();
+  });
+  const end = () => { H.drag = null; c.style.cursor = 'grab'; };
+  c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
+})();
+window.addEventListener('resize', () => { if (M.res) { hchart(M.res.profiles || []); hdraw(); } });
 </script></body></html>"""
+
+
+UI_VERSION = __import__("hashlib").sha1(PAGE_HTML.encode("utf-8")).hexdigest()[:8]    # 서버를 고쳐 띄우면 열린 페이지가 안다
 
 
 # ─────────────────────────── 실행 ───────────────────────────

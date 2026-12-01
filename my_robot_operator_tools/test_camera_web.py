@@ -13,6 +13,9 @@
   8. 화면 180° 돌리기: 실시간이 돌아가고 시각 글자는 바로 선다, 설정 파일에 남고 다시 켜면 읽는다,
      재기 사진도 돌아가고 돌린 사진에서 누른 자리가 같은 면을 찾는다 (내리막 화살표도 반대로),
      사진이 바뀐 뒤의 옛 누름은 409 + 새 결과
+  9. 높이 지도: 판을 누른 뒤에만 만든다, 그림·부피·잡음, 두 점을 누르면 단면 (압출선 높이·폭), 지도가 바뀐 뒤의 옛
+     누름은 409, 색 눈금을 누르면 거부, 선은 8개까지, 3D 보기 자료, 판을 다시 누르면 지도가 사라진다,
+     화면을 돌리면 지도도 돌고 선은 지워진다, 기록 저장에 격자·그림·점구름이 들어간다
 """
 import json
 import os
@@ -457,6 +460,112 @@ def main():
               and abs(ov[rv - 12, ru - 12].astype(int) - np.array(CD.PLATE_BGR)).sum() < 200
               and np.abs(raw.astype(int) - scene.color.astype(int)).max() < 12, str(rec["rotated"]))
         check("돌리기 설정은 마지막 값으로", CW.load_settings(conf) == {"rotate180": True})
+
+        print("9. 높이 지도")
+        post(base + "/rotate", {"on": False})
+
+        def deposit(a, b):
+            block = np.where((np.abs(a - 15) <= 5) & (np.abs(b + 10) <= 5), 3.0, 0.0)
+            bead = np.where(np.abs(a) <= 20, 2.0 * np.sqrt(np.clip(1 - ((b - 15) / 2.0) ** 2, 0, None)), 0.0)
+            return np.maximum(block, bead)
+        vol = 300 + np.pi * 2 * 2 / 2 * 40
+        scene, truth = TD.make_scene(20, height=60.0, dist=300.0, noise=0.15, deposit=deposit, face=0)
+        code, res = post(base + "/measure/capture")
+        mid = res["id"]
+        check("찍은 직후에는 지도 없음", code == 200 and res["hmap"] is None and res["profiles"] == [])
+        code, body = post(base + "/measure/heightmap", {"id": mid})
+        check("판을 누르기 전에는 422", code == 422 and "판을 먼저" in body["error"], str(body))
+        check("지도가 없으면 그림·3D 자료 404", get(base + f"/measure/heightmap.jpg?id={mid}")[0] == 404
+              and get(base + f"/measure/surface.json?id={mid}")[0] == 404)
+        pu, pv = TD.tap(scene, truth["c_p"] - 20 * truth["axis"] - 5 * truth["pb"])
+        code, res = post(base + "/measure/tap", {"id": mid, "role": "plate", "x": pu / 1279, "y": pv / 719, "rev": res["rev"]})
+        code, res = post(base + "/measure/heightmap", {"id": mid})
+        hm = res.get("hmap") or {}
+        check(f"지도 만들기: 부피 {hm.get('volume_mm3')} (참 {vol:.0f}), 잡음 {hm.get('noise_mm')}, 보는 각도 {hm.get('view_deg')}",
+              code == 200 and abs(hm["volume_mm3"] - vol) < 0.12 * vol and hm["grid_mm"] == 0.5 and hm["noise_mm"] < 0.3
+              and hm["view_deg"] < 15 and hm["filled"] > 0.95, str(hm))
+        check("정면·가까이면 경고 없음", res["warnings"] == [], str(res["warnings"]))
+        code, body, ctype = get(base + f"/measure/heightmap.jpg?id={mid}")
+        him = cv2.imdecode(np.frombuffer(body, np.uint8), cv2.IMREAD_COLOR)
+        check("지도 그림 크기가 결과와 같다", code == 200 and ctype == "image/jpeg" and him.shape[:2] == (hm["img_h"], hm["img_w"]),
+              f"{him.shape} {hm.get('img_w')} {hm.get('img_h')}")
+
+        def norm(a, b):
+            m = meas.hmap
+            p = truth["c_p"] + a * truth["axis"] + b * truth["pb"]
+            cx, cy = ((p - m["o"]) @ m["e1"] - m["x0"]) / m["g"], ((p - m["o"]) @ m["e2"] - m["y0"]) / m["g"]
+            return cx * meas.hmap_scale / meas.hmap_img[1], cy * meas.hmap_scale / meas.hmap_img[2]
+        (x0, y0), (x1, y1) = norm(0, 7), norm(0, 23)
+        code, res = post(base + "/measure/profile", {"id": mid, "x0": x0, "y0": y0, "x1": x1, "y1": y1, "hrev": hm["rev"]})
+        met = res["profiles"][0]["metrics"] if code == 200 else {}
+        check(f"압출선 단면: 높이 {met.get('peak_mm')} (참 2.0), 반높이 폭 {met.get('width_half_mm')} (참 3.46), 단면적 {met.get('area_mm2')} (참 6.28)",
+              code == 200 and abs(met["peak_mm"] - 2.0) < 0.3 and abs(met["width_half_mm"] - 3.46) < 0.6
+              and abs(met["area_mm2"] - 6.28) < 1.0 and abs(met["length_mm"] - 16) < 0.6, str(met))
+        pr = res["profiles"][0]
+        check("단면 자료: 거리·높이 배열이 같이 온다", len(pr["s"]) == len(pr["h"]) > 20 and pr["s"][0] == 0 and res["hmap"]["rev"] == hm["rev"] + 1)
+        code, body, _ = get(base + f"/measure/heightmap.jpg?id={mid}")
+        him2 = cv2.imdecode(np.frombuffer(body, np.uint8), cv2.IMREAD_COLOR)
+        lx, ly = int((x0 + x1) / 2 * hm["img_w"]), int((y0 + y1) / 2 * hm["img_h"])
+        check("그은 선이 지도에 그려진다", him2[ly, lx].min() > 200 and np.abs(him2.astype(int) - him.astype(int)).max() > 100, str(him2[ly, lx]))
+        code, body = post(base + "/measure/profile", {"id": mid, "x0": x0, "y0": y0, "x1": x1, "y1": y1, "hrev": hm["rev"]})
+        check("바뀌기 전 지도에서 누른 것은 409 + 새 결과", code == 409 and "지도가 바뀌었습니다" in body["error"]
+              and body["result"]["hmap"]["rev"] == res["hmap"]["rev"], str(body)[:160])
+        code, body = post(base + "/measure/profile", {"id": mid, "x0": 0.5, "y0": 0.5, "x1": 0.995, "y1": 0.5, "hrev": res["hmap"]["rev"]})
+        check("색 눈금을 누르면 거부", code == 422 and "지도 밖" in body["error"], str(body))
+        code, body = post(base + "/measure/profile", {"id": mid, "x0": x0, "y0": y0, "x1": x0 + 0.001, "y1": y0, "hrev": res["hmap"]["rev"]})
+        check("너무 짧은 선은 거부", code == 422 and "짧습니다" in body["error"], str(body))
+        (bx0, by0), (bx1, by1) = norm(3, -10), norm(27, -10)
+        for _ in range(9):
+            code, res = post(base + "/measure/profile", {"id": mid, "x0": bx0, "y0": by0, "x1": bx1, "y1": by1, "hrev": res["hmap"]["rev"]})
+        mb = res["profiles"][-1]["metrics"]
+        check(f"블록 단면: 윗면 {mb['plateau_mm']} (참 3.0), 폭 {mb['width_half_mm']} (참 10)", abs(mb["plateau_mm"] - 3.0) < 0.2
+              and abs(mb["width_half_mm"] - 10) < 0.8)
+        check("선은 8개까지 (오래된 것부터 빠진다)", len(res["profiles"]) == CW.MAX_PROFILES == 8
+              and all(abs(p["metrics"]["plateau_mm"] - 3.0) < 0.3 for p in res["profiles"]))
+        code, body, _ = get(base + f"/measure/surface.json?id={mid}")
+        sv = json.loads(body)
+        check("3D 보기 자료: 격자·색표", code == 200 and sv["nx"] * sv["ny"] == len(sv["h"]) <= 20000 and len(sv["lut"]) == 32
+              and len(sv["lut"][0]) == 3 and sv["step_mm"] >= 0.5 and max(v for v in sv["h"] if v is not None) > 2.5)
+        code, body = post(base + "/measure/save", {"id": mid, "label": "높이지도"})
+        files = sorted(os.listdir(body["saved"])) if code == 200 else []
+        check("기록 저장: 격자·그림·점구름이 더 들어간다", files == ["cloud.ply", "color.jpg", "heightmap.jpg", "heightmap.npy",
+                                                                    "overlay.jpg", "result.json", "scene.npz"], str(files))
+        rec = json.load(open(os.path.join(body["saved"], "result.json"), encoding="utf-8")) if files else {}
+        grid = np.load(os.path.join(body["saved"], "heightmap.npy")) if files else np.zeros((1, 1))
+        check("저장한 격자·결과가 화면과 같다", abs(rec["hmap"]["volume_mm3"] - res["hmap"]["volume_mm3"]) < 1e-6
+              and len(rec["profiles"]) == 8 and len(rec["profiles"][0]["s"]) > 20
+              and abs(float(np.nanpercentile(grid, 99.9)) - 3.0) < 0.5
+              and grid.shape == (round(hm["size_mm"][1] / 0.5) + 1, round(hm["size_mm"][0] / 0.5) + 1), f"{grid.shape}")
+        head = open(os.path.join(body["saved"], "cloud.ply"), "rb").read(400) if files else b""
+        check("점구름 머리말", head.startswith(b"ply\nformat binary_little_endian") and b"element vertex" in head)
+        code, res = post(base + "/measure/profile_clear", {"id": mid})
+        check("선 지우기", code == 200 and res["profiles"] == [] and res["hmap"] is not None)
+        code, res = post(base + "/measure/profile", {"id": mid, "x0": x0, "y0": y0, "x1": x1, "y1": y1, "hrev": res["hmap"]["rev"]})
+        r0 = res["hmap"]["rev"]
+        post(base + "/rotate", {"on": True})
+        st = json.loads(get(base + f"/measure/state?id={mid}")[1])
+        check("화면을 돌리면 지도도 돌고 선은 지워진다", st["rotated"] is True and st["profiles"] == [] and st["hmap"]["rev"] > r0
+              and meas.hmap["rot180"] is True and abs(st["hmap"]["volume_mm3"] - hm["volume_mm3"]) < 0.03 * vol, str(st["hmap"]))
+        (x0r, y0r), (x1r, y1r) = norm(0, 7), norm(0, 23)
+        check("돌린 지도에서는 같은 압출선이 반대편에", abs(x0r - (1 - x0)) > 0.02 or abs(y0r - (1 - y0)) > 0.02)
+        code, res = post(base + "/measure/profile", {"id": mid, "x0": x0r, "y0": y0r, "x1": x1r, "y1": y1r, "hrev": st["hmap"]["rev"]})
+        check(f"돌린 지도에서도 같은 단면 (높이 {res['profiles'][0]['metrics']['peak_mm']})", code == 200
+              and abs(res["profiles"][0]["metrics"]["peak_mm"] - met["peak_mm"]) < 0.1)
+        post(base + "/rotate", {"on": False})
+        st = json.loads(get(base + f"/measure/state?id={mid}")[1])
+        code, res = post(base + "/measure/tap", {"id": mid, "role": "plate", "x": pu / 1279, "y": pv / 719, "rev": st["rev"]})
+        check("판을 다시 누르면 지도가 사라진다 (기준이 바뀌었으니)", code == 200 and res["hmap"] is None and res["profiles"] == []
+              and get(base + f"/measure/heightmap.jpg?id={mid}")[0] == 404)
+        code, body = post(base + "/measure/profile", {"id": mid, "x0": x0, "y0": y0, "x1": x1, "y1": y1})
+        check("지도 없이 선을 그으면 422", code == 422 and "높이 지도를 먼저" in body["error"], str(body))
+        scene_o, truth_o = TD.make_scene(20, height=60.0, dist=600.0, noise=0.4, deposit=deposit, face=40)
+        scene, truth = scene_o, truth_o
+        code, res = post(base + "/measure/capture")
+        pu, pv = TD.tap(scene, truth["c_p"] - 20 * truth["axis"] - 5 * truth["pb"])
+        post(base + "/measure/tap", {"id": res["id"], "role": "plate", "x": pu / 1279, "y": pv / 719})
+        code, res = post(base + "/measure/heightmap", {"id": res["id"]})
+        wtxt = " ".join(res.get("warnings", []))
+        check("멀고 비스듬하면 경고 (비껴 봄·잡음·1 mm 칸)", code == 200 and "비껴 봅니다" in wtxt and "1 mm" in wtxt, wtxt[:200])
 
         httpd.shutdown()
         svc.close()

@@ -10,6 +10,8 @@
   7. 수평 대비 기울기 (가속도계), 가속도계가 없으면 None
   8. 저장·읽기 뒤에도 같은 답, 겹친 그림에 판 색이 칠해진다
   9. 찍기 프로세스가 실패하면 까닭이 전해진다
+ 10. 높이 지도: 20° 판 위의 3 mm 블록·2 mm 압출선을 30 cm 에서 재면 높이·폭·단면적·부피가 맞다,
+     빈 판에서는 "구분되는 것 없음", 화면을 돌리면 지도도 180° 돈다, 그림·3D 보기 자료·점구름 파일
 """
 import os
 import shutil
@@ -52,7 +54,7 @@ def rot(axis, deg):
 
 
 def make_scene(alpha, height=None, psi=30.0, dist=600.0, noise=0.4, dc=None, accel=True, holes=0.02, seed=1,
-               plate=(63.0, 75.0), gap=3.0, blur=0, wavy=0.0):
+               plate=(63.0, 75.0), gap=3.0, blur=0, wavy=0.0, deposit=None, face=None):
     """테이블 위에 alpha 도 기운 판. height=None 이면 낮은 변이 테이블에서 gap mm (쐐기에 얹힌 모양).
     돌려주는 것: (Scene, 참값 dict)"""
     rng = np.random.default_rng(seed)
@@ -62,6 +64,14 @@ def make_scene(alpha, height=None, psi=30.0, dist=600.0, noise=0.4, dc=None, acc
     e2 = np.cross(n_t, e1)
     axis = np.cos(np.radians(psi)) * e1 + np.sin(np.radians(psi)) * e2          # 판의 수평 변 방향
     n_p = rot(axis, alpha) @ n_t
+    if face is not None:        # 카메라가 판을 보는 각도를 정한다: 판 법선과 시선 사이가 face 도 (0 = 정면)
+        a, b = n_p, rot([1, 0, 0], face) @ np.array([0.0, 0.0, -1.0])
+        v, c = np.cross(a, b), float(a @ b)
+        k = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+        turn = np.eye(3) + k + k @ k / (1 + c)
+        n_t, e1, e2 = turn @ n_t, turn @ e1, turn @ e2
+        axis = np.cos(np.radians(psi)) * e1 + np.sin(np.radians(psi)) * e2
+        n_p = rot(axis, alpha) @ n_t
     pb = np.cross(n_p, axis)
     hw, hh = plate[0] / 2, plate[1] / 2
     if height is None:
@@ -74,6 +84,18 @@ def make_scene(alpha, height=None, psi=30.0, dist=600.0, noise=0.4, dc=None, acc
     hit = rays * s_p[..., None] - c_p
     on = (np.abs(hit @ axis) <= hw) & (np.abs(hit @ pb) <= hh) & (s_p > 0)
     depth = np.where(on, s_p, s_t)
+    if deposit is not None:                                 # 판 위에 쌓인 것: deposit(a, b) = 판에서의 높이 [mm]
+        aa, bb = np.meshgrid(np.arange(-hw, hw, 0.04), np.arange(-hh, hh, 0.04))
+        top = deposit(aa, bb)
+        m = top > 0
+        for frac in np.linspace(1.0, 0.0, 16):              # 속을 채워 옆면도 보이게
+            pts = c_p + aa[m][:, None] * axis + bb[m][:, None] * pb + (frac * top[m])[:, None] * n_p
+            fu, fv = KD[0] * pts[:, 0] / pts[:, 2] + KD[2], KD[1] * pts[:, 1] / pts[:, 2] + KD[3]
+            uu, vv = np.rint(fu).astype(int), np.rint(fv).astype(int)
+            k = (uu >= 0) & (uu < W) & (vv >= 0) & (vv < H) & (np.abs(fu - uu) < 0.2) & (np.abs(fv - vv) < 0.2)
+            near = np.full(W * H, np.inf)                   # 화소 가운데를 지나는 점만 (가장 가까운 것이 보인다)
+            np.minimum.at(near, vv[k] * W + uu[k], pts[k, 2])
+            depth = np.minimum(depth, near.reshape(H, W))
     if blur:                                                # 스테레오 깊이는 단차를 몇 화소에 걸쳐 뭉갠다
         import cv2
         depth = cv2.blur(depth, (blur, blur))
@@ -234,6 +256,97 @@ def main():
         check("실패하면 종료 1 + DEPTH_ERROR 줄", rc == 1 and "DEPTH_ERROR: 카메라를 못 열었습니다 (시험)" in out.getvalue())
     finally:
         CD.capture_to_file = real
+
+    print("10. 높이 지도 (30 cm, 20° 판을 정면에서, 판 위에 3 mm 블록과 폭 4·높이 2 mm 압출선)")
+
+    def deposit(a, b):
+        block = np.where((np.abs(a - 15) <= 5) & (np.abs(b + 10) <= 5), 3.0, 0.0)
+        bead = np.where(np.abs(a) <= 20, 2.0 * np.sqrt(np.clip(1 - ((b - 15) / 2.0) ** 2, 0, None)), 0.0)
+        return np.maximum(block, bead)
+    vol = 300 + np.pi * 2 * 2 / 2 * 40
+    sc, t = make_scene(20, height=60.0, dist=300.0, noise=0.15, deposit=deposit, face=0)
+    empty_spot = t["c_p"] - 20 * t["axis"] - 5 * t["pb"]
+    plate = sc.plane_at(*tap(sc, empty_spot), compact=True)
+    check(f"판 평면은 블록·압출선을 피해 맞는다 ({ang(plate['n'], t['n_p']):.2f}°)", ang(plate["n"], t["n_p"]) < 0.3)
+    hm = CD.height_map(sc, plate)
+    check(f"격자 0.5 mm, 판 잡음 {hm['noise_mm']:.2f} mm, 판 안 채움 {hm['filled']:.2f}, 보는 각도 {hm['view_deg']:.0f}°",
+          hm["g"] == 0.5 and hm["noise_mm"] < 0.3 and hm["filled"] > 0.95 and hm["view_deg"] < 12)
+
+    def cell(p, m=None):
+        m = m or hm
+        return ((p - m["o"]) @ m["e1"] - m["x0"]) / m["g"], ((p - m["o"]) @ m["e2"] - m["y0"]) / m["g"]
+
+    def pp(a, b):
+        return t["c_p"] + a * t["axis"] + b * t["pb"]
+    m1 = CD.profile_metrics(*CD.profile(hm, cell(pp(3, -10)), cell(pp(27, -10))))
+    check(f"블록 높이 {m1['plateau_mm']} (참 3.0)", m1["plateau_mm"] is not None and abs(m1["plateau_mm"] - 3.0) < 0.2, str(m1))
+    check(f"블록 폭 {m1['width_half_mm']} (참 10)", abs(m1["width_half_mm"] - 10) < 0.8)
+    check(f"블록 단면적 {m1['area_mm2']} (참 30)", abs(m1["area_mm2"] - 30) < 3)
+    m2 = CD.profile_metrics(*CD.profile(hm, cell(pp(0, 7)), cell(pp(0, 23))))
+    check(f"압출선 높이 {m2['peak_mm']} (참 2.0)", abs(m2["peak_mm"] - 2.0) < 0.3, str(m2))
+    check(f"압출선 반높이 폭 {m2['width_half_mm']} (참 3.46)", abs(m2["width_half_mm"] - 3.46) < 0.6)
+    check(f"압출선 바닥 폭 {m2['width_base_mm']} (참 4.0)", abs(m2["width_base_mm"] - 4.0) < 0.8)
+    check(f"압출선 단면적 {m2['area_mm2']} (참 6.28)", abs(m2["area_mm2"] - 6.28) < 1.0)
+    check(f"정면에서는 가려진 곳이 거의 없다 ({m2['hidden_mm']} mm)", m2["hidden_mm"] <= 0.5)
+    check(f"부피 {hm['volume_mm3']:.0f} mm3 (참 {vol:.0f})", abs(hm["volume_mm3"] - vol) < 0.10 * vol)
+    check(f"쌓인 넓이 {hm['area_mm2']:.0f} mm2 (참 260, 가장자리 칸만큼 넓게 나온다)", 250 < hm["area_mm2"] < 305)
+    check(f"가장 높은 곳 {hm['max_mm']:.2f}", abs(hm["max_mm"] - 3.0) < 0.35)
+    m3 = CD.profile_metrics(*CD.profile(hm, cell(pp(-28, -30)), cell(pp(-8, -30))))
+    check("빈 판 위의 선은 '구분되는 것 없음'", m3["width_half_mm"] is None and m3["area_mm2"] is None and abs(m3["base_mm"]) < 0.2, str(m3))
+    try:
+        CD.profile(hm, (10, 10), (11, 10))
+        check("너무 짧은 선은 거부", False)
+    except CD.DepthError:
+        check("너무 짧은 선은 거부", True)
+    hm2 = CD.height_map(sc, plate, rot180=True)
+    both = np.isfinite(hm2["h"]) & np.isfinite(hm["h"][::-1, ::-1])
+    same = np.abs(hm2["h"] - hm["h"][::-1, ::-1])[both] < 1e-3 if hm2["h"].shape == hm["h"].shape else np.zeros(1, bool)
+    check(f"화면을 돌리면 지도도 180° 돈다 (같은 칸 {same.mean():.3f})", same.mean() > 0.98 and abs(hm2["volume_mm3"] - hm["volume_mm3"]) < 0.03 * vol)
+    m4 = CD.profile_metrics(*CD.profile(hm2, cell(pp(0, 7), hm2), cell(pp(0, 23), hm2)))
+    check("돌린 지도에서도 같은 단면", abs(m4["peak_mm"] - m2["peak_mm"]) < 0.1 and abs(m4["area_mm2"] - m2["area_mm2"]) < 0.5)
+    img, scale, hmax = CD.render_height_map(hm)
+    check("그림 크기 = 격자 x 배율 + 색 눈금", img.shape == (hm["h"].shape[0] * scale, hm["h"].shape[1] * scale + 74, 3)
+          and hmax == np.ceil(hm["max_mm"]), f"{img.shape} {scale} {hmax}")
+    cx, cy = cell(pp(15, -10))
+    bx, by = cell(pp(-20, -5))
+    hot, cold = img[int(cy * scale), int(cx * scale)].astype(int), img[int(by * scale), int(bx * scale)].astype(int)
+    check("블록은 붉게, 판은 푸르게", hot[2] > 150 and hot[0] < 120 and cold[0] > cold[2], f"{hot} {cold}")
+    sv = CD.surface_for_view(hm)
+    import json as _json
+    check("3D 보기 자료: 2만 점 이하, JSON 으로 나간다", sv["nx"] * sv["ny"] == len(sv["h"]) <= 20000 and _json.dumps(sv)[:1] == "{"
+          and max(v for v in sv["h"] if v is not None) > 2.5)
+    tmp = tempfile.mkdtemp(prefix="camdepth_")
+    try:
+        path = os.path.join(tmp, "cloud.ply")
+        n = CD.write_ply(path, sc, hm)
+        raw = open(path, "rb").read()
+        head, body = raw.split(b"end_header\n", 1)
+        check("점구름 파일: 머리말의 점 개수와 크기가 맞다", (b"element vertex %d" % n) in head and len(body) == n * 15 and n > 5000, f"{n} {len(body)}")
+        rec = np.frombuffer(body, dtype=[("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("r", "u1"), ("g", "u1"), ("b", "u1")])
+        check("점구름의 높이 범위", 2.5 < rec["z"].max() < 3.6 and rec["z"].min() > -5.1)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    print("11. 비스듬히 보면 (판 법선에서 40°): 높은 것 뒤가 가려진다")
+    sc, t = make_scene(20, height=60.0, dist=300.0, noise=0.15, deposit=deposit, face=40)
+    plate = sc.plane_at(*tap(sc, t["c_p"] - 20 * t["axis"] - 5 * t["pb"]), compact=True)
+    hmo = CD.height_map(sc, plate)
+    check(f"보는 각도 {hmo['view_deg']:.0f}° (누른 자리가 화면 가운데가 아니라 40° 에서 조금 다르다)", 33 < hmo["view_deg"] < 52)
+    mo = [CD.profile_metrics(*CD.profile(hmo, cell(pp(0, 7), hmo), cell(pp(0, 23), hmo))),
+          CD.profile_metrics(*CD.profile(hmo, cell(pp(3, -10), hmo), cell(pp(27, -10), hmo))),
+          CD.profile_metrics(*CD.profile(hmo, cell(pp(15, -22), hmo), cell(pp(15, 2), hmo)))]
+    check(f"압출선·블록 높이는 그대로 ({mo[0]['peak_mm']}, {mo[1]['plateau_mm']})", abs(mo[0]["peak_mm"] - 2.0) < 0.35
+          and abs(mo[1]["plateau_mm"] - 3.0) < 0.25, str(mo[0]))
+    hid = max(m["hidden_mm"] for m in mo)
+    check(f"가려진 구간을 알린다 (가장 큰 것 {hid} mm, 3 mm 블록이면 약 2.5)", 1.2 < hid < 4.0, str([m["hidden_mm"] for m in mo]))
+    worst = max(mo[1:], key=lambda m: m["hidden_mm"])
+    check(f"폭은 '적어도': {worst['width_base_mm']} <= 참 10 <= 폭 + 가려진 길이 {worst['width_base_mm'] + worst['hidden_mm']:.1f}",
+          worst["width_base_mm"] <= 10.8 and worst["width_base_mm"] + worst["hidden_mm"] >= 9.5, str(worst))
+    check(f"가려진 곳을 지어내 메우지 않는다 (부피 {hmo['volume_mm3']:.0f} <= 참 {vol:.0f} 의 1.08배)", hmo["volume_mm3"] < 1.08 * vol
+          and hmo["filled"] < hm["filled"])
+    sc, t = make_scene(20, height=60.0, dist=600.0, noise=0.4, deposit=deposit, face=0)
+    hm6 = CD.height_map(sc, sc.plane_at(*tap(sc, t["c_p"] - 20 * t["axis"] - 5 * t["pb"]), compact=True))
+    check(f"60 cm 에서는 격자 1 mm, 부피 {hm6['volume_mm3']:.0f} (참 {vol:.0f}, 거칠다)", hm6["g"] == 1.0 and abs(hm6["volume_mm3"] - vol) < 0.3 * vol)
 
     print(f"\n{OK} 통과, {FAIL} 실패")
     return 1 if FAIL else 0

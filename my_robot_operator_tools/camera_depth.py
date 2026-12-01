@@ -472,6 +472,261 @@ def plane_summary(scene, plane):
             "tap_mm": [round(float(x), 2) for x in plane["tap"]], "disc": plane["compact"]}
 
 
+# ─────────────────────────── 높이 지도: 판을 정면으로 펴서 판에서의 높이를 본다 ───────────────────────────
+#
+# 3차원 점을 판 평면 좌표(가로 x, 세로 y [mm], 높이 h [mm])로 옮겨 격자에 담는다. 카메라가 비스듬해도 판 위에서는
+# 1 mm 가 어디서나 1 mm 다 (사진의 원근·시차가 없다). 압출선의 폭·높이·단면적·부피를 여기서 잰다.
+
+HMAP_MARGIN_MM = 8.0        # 판 영역 둘레로 이만큼 더 담는다
+HMAP_HALF_MAX_MM = 150.0    # 누른 자리에서 이 거리까지만
+HMAP_H_RANGE_MM = (-5.0, 60.0)      # 판에서 이 높이 범위의 점만 (판 아래 테이블, 위의 팔은 뺀다)
+HMAP_FOOT_MIN_MM = 0.3      # '쌓인 것'으로 보는 높이의 하한 (그 위로는 판 잡음의 3배)
+PROFILE_BAND_MM = 2.0       # 단면을 낼 때 선 양옆으로 평균하는 폭
+
+
+def _plate_basis(n, rot180=False):
+    """판 위의 가로·세로 단위벡터. 보여 주는 사진과 같은 방향으로 (가로 = 사진 오른쪽, 세로 = 사진 아래)."""
+    e1 = np.array([1.0, 0.0, 0.0]) - n[0] * n
+    if np.linalg.norm(e1) < 1e-6:
+        e1 = np.array([0.0, 1.0, 0.0]) - n[1] * n
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(e1, n)
+    return (-e1, -e2) if rot180 else (e1, e2)
+
+
+def height_map(scene, plane, rot180=False):
+    """판 평면에서의 높이 격자. dict(h, g, x0, y0, e1, e2, n, o, noise, foot, volume_mm3, ...)
+
+    h[row, col] = 판에서의 높이 [mm] (못 잰 칸은 NaN). 칸 (row, col) 의 판 좌표는 (x0 + col g, y0 + row g).
+    """
+    import cv2
+    n, o = plane["n"], plane["tap"]
+    e1, e2 = _plate_basis(n, rot180)
+    P = scene.P.reshape(-1, 3)
+    ok = scene.valid.reshape(-1)
+    d = P @ n.astype(np.float32) - np.float32(o @ n)
+    ok &= (d > HMAP_H_RANGE_MM[0]) & (d < HMAP_H_RANGE_MM[1])
+    x = P @ e1.astype(np.float32) - np.float32(o @ e1)
+    y = P @ e2.astype(np.float32) - np.float32(o @ e2)
+    reg = plane["outline"].reshape(-1)
+    # 격자 크기: 깊이 화소 하나가 판에서 차지하는 크기에 맞춘다
+    spacing = float(np.median(scene.depth.reshape(-1)[reg])) / scene.fx
+    g = 0.25 if spacing < 0.3 else 0.5 if spacing < 0.7 else 1.0
+    lo = np.array([max(x[reg].min() - HMAP_MARGIN_MM, -HMAP_HALF_MAX_MM), max(y[reg].min() - HMAP_MARGIN_MM, -HMAP_HALF_MAX_MM)])
+    hi = np.array([min(x[reg].max() + HMAP_MARGIN_MM, HMAP_HALF_MAX_MM), min(y[reg].max() + HMAP_MARGIN_MM, HMAP_HALF_MAX_MM)])
+    lo, hi = np.floor(lo / g) * g, np.ceil(hi / g) * g      # 칸 경계를 g 의 배수에 (화면을 돌려도 같은 칸)
+    ok &= (x >= lo[0]) & (x <= hi[0]) & (y >= lo[1]) & (y <= hi[1])
+    if ok.sum() < MIN_POINTS:
+        raise DepthError("판 둘레에 거리가 잡힌 점이 너무 적습니다")
+    cols, rows = int(round((hi[0] - lo[0]) / g)) + 1, int(round((hi[1] - lo[1]) / g)) + 1
+    ci = np.clip(np.rint((x[ok] - lo[0]) / g).astype(np.int64), 0, cols - 1)
+    ri = np.clip(np.rint((y[ok] - lo[1]) / g).astype(np.int64), 0, rows - 1)
+    flat = ri * cols + ci
+    cnt = np.bincount(flat, minlength=rows * cols).astype(np.float32)
+    acc = np.bincount(flat, weights=d[ok].astype(np.float64), minlength=rows * cols).astype(np.float32)
+    h = np.where(cnt > 0, acc / np.maximum(cnt, 1), np.nan).reshape(rows, cols).astype(np.float32)
+    # 비스듬한 쪽은 점이 성겨 한 칸짜리 빈칸이 생긴다: 이웃 8칸 가운데 5칸 이상이 차 있을 때만 메운다.
+    # 높은 것 뒤에 가려진 띠(두 칸 이상)는 메우지 않는다: 거기는 못 본 곳이지 낮은 곳이 아니다.
+    for _ in range(2):
+        m = np.isfinite(h).astype(np.float32)
+        wsum = cv2.blur(m, (3, 3), borderType=cv2.BORDER_CONSTANT) * 9
+        vsum = cv2.blur(np.nan_to_num(h) * m, (3, 3), borderType=cv2.BORDER_CONSTANT) * 9
+        h = np.where((m == 0) & (wsum >= 4.5), vsum / np.maximum(wsum, 1), h).astype(np.float32)
+    # 판 잡음: 판으로 잡힌 영역의 칸들
+    rc = np.clip(np.rint((y[reg] - lo[1]) / g).astype(np.int64), 0, rows - 1)
+    cc = np.clip(np.rint((x[reg] - lo[0]) / g).astype(np.int64), 0, cols - 1)
+    on_plate = np.zeros((rows, cols), bool)
+    on_plate[rc, cc] = True
+    hp = h[on_plate & np.isfinite(h)]
+    noise = 1.4826 * float(np.median(np.abs(hp - np.median(hp)))) if len(hp) else 0.0
+    foot = max(HMAP_FOOT_MIN_MM, 3.0 * noise)
+    fin = np.isfinite(h)
+    above = fin & (h > foot)
+    # 쌓인 것은 판 영역 안(구멍 포함)에 있는 것만 센다: 판 밖의 받침·물건은 뺀다
+    body = cv2.morphologyEx(on_plate.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    outside = np.pad(1 - body, 1, constant_values=1)
+    cv2.floodFill(outside, None, (0, 0), 2)
+    inplate = (outside[1:-1, 1:-1] != 2)
+    dep = above & inplate
+    view = float(np.degrees(np.arccos(np.clip(-(o @ n) / np.linalg.norm(o), -1, 1))))    # 시선과 판 법선 사이
+    return {"h": h, "g": g, "x0": float(lo[0]), "y0": float(lo[1]), "e1": e1, "e2": e2, "n": n, "o": o,
+            "on_plate": on_plate, "in_plate": inplate, "noise_mm": noise, "foot_mm": foot,
+            "volume_mm3": float(np.clip(h[dep], 0, None).sum() * g * g), "area_mm2": float(dep.sum() * g * g),
+            "max_mm": float(np.percentile(h[dep], 99.5)) if dep.any() else 0.0,
+            "filled": float(fin[inplate].mean()) if inplate.any() else 0.0,      # 판 안에서 높이가 잡힌 칸의 비율
+            "view_deg": view, "rot180": bool(rot180)}
+
+
+def _turbo(v):
+    """0~1 → BGR (OpenCV TURBO)."""
+    import cv2
+    return cv2.applyColorMap(np.clip(v * 255, 0, 255).astype(np.uint8), cv2.COLORMAP_TURBO)
+
+
+def render_height_map(hm, target_px=960):
+    """높이 지도 그림 (BGR) 과 배율. 오른쪽에 색 눈금, 왼쪽 아래에 10 mm 자. (그림, 칸당 화소 수, 색 눈금 최대 mm)"""
+    import cv2
+    h = hm["h"]
+    rows, cols = h.shape
+    scale = int(max(1, min(8, target_px // max(cols, 1))))
+    hmax = float(max(2.0, np.ceil(hm["max_mm"])))
+    img = _turbo(np.nan_to_num(h, nan=0.0) / hmax)
+    img[~np.isfinite(h)] = (205, 205, 205)
+    img = cv2.resize(img, (cols * scale, rows * scale), interpolation=cv2.INTER_NEAREST)
+    edge = cv2.morphologyEx(hm["in_plate"].astype(np.uint8), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+    edge = cv2.resize(edge, (cols * scale, rows * scale), interpolation=cv2.INTER_NEAREST)
+    img[edge > 0] = (255, 255, 255)                         # 판 테두리
+    hh = img.shape[0]
+    bar_px = int(round(10.0 / hm["g"] * scale))             # 10 mm 자
+    if bar_px < img.shape[1] - 20 and hh > 40:
+        cv2.rectangle(img, (10, hh - 16), (10 + bar_px, hh - 11), (0, 0, 0), -1)
+        cv2.rectangle(img, (10, hh - 15), (10 + bar_px, hh - 12), (255, 255, 255), -1)
+        cv2.putText(img, "10 mm", (10, hh - 22), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(img, "10 mm", (10, hh - 22), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+    legend = np.full((hh, 74, 3), 255, np.uint8)            # 색 눈금
+    top, bot = 14, hh - 14
+    if bot - top > 20:
+        ramp = _turbo(np.linspace(1, 0, bot - top).reshape(-1, 1))
+        legend[top:bot, 8:26] = ramp
+        for frac in (0.0, 0.5, 1.0):
+            yy = int(round(bot - frac * (bot - top)))
+            cv2.putText(legend, ("%.1f" % (frac * hmax)).rstrip("0").rstrip("."), (30, min(hh - 4, yy + 5)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1, cv2.LINE_AA)
+        cv2.putText(legend, "mm", (30, top + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (90, 90, 90), 1, cv2.LINE_AA)
+    return np.hstack([img, legend]), scale, hmax
+
+
+def profile(hm, p0, p1, band_mm=PROFILE_BAND_MM):
+    """격자 좌표 (col, row) 두 점을 잇는 선의 단면. (거리 s [mm], 높이 h [mm], NaN 은 못 잰 곳)
+
+    선 양옆 band_mm 폭을 평균해 잡음을 줄인다 (압출선을 가로지르는 단면은 선 방향으로 평균해도 모양이 같다).
+    """
+    import cv2
+    g = hm["g"]
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    length = float(np.linalg.norm(p1 - p0)) * g
+    if length < 2.0:
+        raise DepthError("선이 너무 짧습니다 (2 mm 이상)")
+    nstep = int(np.ceil(length / (g / 2))) + 1
+    t = np.linspace(0, 1, nstep)
+    line = p0[None, :] + t[:, None] * (p1 - p0)[None, :]
+    u = (p1 - p0) / np.linalg.norm(p1 - p0)
+    perp = np.array([-u[1], u[0]])
+    offs = np.arange(-band_mm / 2, band_mm / 2 + 1e-6, g) / g if band_mm > g else np.array([0.0])
+    hgrid = hm["h"]
+    mask = np.isfinite(hgrid).astype(np.float32)
+    val = np.nan_to_num(hgrid).astype(np.float32)
+    acc, wgt = np.zeros(nstep, np.float64), np.zeros(nstep, np.float64)
+    for o in offs:
+        pts = (line + o * perp).astype(np.float32)
+        mx, my = pts[:, 0].reshape(-1, 1), pts[:, 1].reshape(-1, 1)
+        v = cv2.remap(val * mask, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0).ravel()
+        w = cv2.remap(mask, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0).ravel()
+        acc += v
+        wgt += w
+    hh = np.where(wgt > 0.5 * len(offs), acc / np.maximum(wgt, 1e-9), np.nan)
+    return t * length, hh
+
+
+def profile_metrics(s, h):
+    """단면 하나의 숫자: 바닥, 꼭대기 높이, 윗면 높이, 폭(반높이·바닥), 단면적, 바닥 잡음, 가려진 길이.
+
+    선은 판 위에서 시작해 판 위에서 끝난다고 본다 (양 끝 15% 가 바닥).
+    못 잰 곳(높은 것 뒤에 가려진 곳)은 바닥으로 친다. 그래서 폭·단면적은 **적어도 이만큼**이고, 덩어리에 붙은
+    가려진 길이 hidden_mm 만큼 더 클 수 있다.
+    """
+    fin = np.isfinite(h)
+    if fin.sum() < 8:
+        raise DepthError("이 선 위에는 거리가 잡힌 점이 거의 없습니다")
+    hv = h[fin]
+    k = max(2, int(0.15 * len(hv)))
+    ends = np.r_[hv[:k], hv[-k:]]
+    base = float(np.median(ends))
+    noise = 1.4826 * float(np.median(np.abs(ends - base)))
+    z = np.where(fin, h - base, 0.0)
+    sm = np.convolve(np.pad(z, 1, mode="edge"), np.ones(3) / 3, mode="valid")
+    ip = int(np.argmax(sm))
+    peak = float(sm[ip])
+    foot = max(HMAP_FOOT_MIN_MM, 3.0 * noise)
+    out = {"length_mm": round(float(s[-1] - s[0]), 2), "base_mm": round(base, 3), "noise_mm": round(noise, 3),
+           "peak_mm": round(peak, 3), "plateau_mm": None, "width_half_mm": None, "width_base_mm": None,
+           "area_mm2": None, "hidden_mm": 0.0, "foot_mm": round(foot, 3)}
+    if peak <= foot:
+        return out                                          # 바닥 잡음과 구분되는 것이 없다
+
+    def span(level):
+        """꼭대기를 품고 level 보다 높은 구간의 양 끝 (선형 보간)."""
+        i = ip
+        while i > 0 and sm[i - 1] > level:
+            i -= 1
+        j = ip
+        while j < len(sm) - 1 and sm[j + 1] > level:
+            j += 1
+        left = s[i] if i == 0 else s[i - 1] + (s[i] - s[i - 1]) * (level - sm[i - 1]) / max(sm[i] - sm[i - 1], 1e-9)
+        right = s[j] if j == len(sm) - 1 else s[j] + (s[j + 1] - s[j]) * (sm[j] - level) / max(sm[j] - sm[j + 1], 1e-9)
+        return float(left), float(right), i, j
+    l, r, _, _ = span(peak / 2)
+    out["width_half_mm"] = round(r - l, 2)
+    l, r, i, j = span(foot)
+    out["width_base_mm"] = round(r - l, 2)
+    seg_s, seg_z = s[i:j + 1], np.clip(z[i:j + 1], 0, None)
+    out["area_mm2"] = round(float(np.sum((seg_z[1:] + seg_z[:-1]) / 2 * np.diff(seg_s))), 3) if len(seg_s) > 1 else 0.0
+    top = z[i:j + 1][(sm[i:j + 1] > 0.8 * peak) & fin[i:j + 1]]
+    out["plateau_mm"] = round(float(np.median(top)), 3) if len(top) else None
+    ds = float(s[1] - s[0]) if len(s) > 1 else 0.0
+    hidden, a, b = 0, i - 1, j + 1                          # 덩어리 양옆에 바로 붙은 못 잰 구간
+    while a - 1 >= 0 and fin[a] and not fin[a - 1] and (i - a) <= 2:
+        a -= 1                                              # 보간으로 생긴 한두 점은 건너뛴다
+    while a >= 0 and not fin[a]:
+        hidden += 1
+        a -= 1
+    while b + 1 < len(fin) and fin[b] and not fin[b + 1] and (b - j) <= 2:
+        b += 1
+    while b < len(fin) and not fin[b]:
+        hidden += 1
+        b += 1
+    out["hidden_mm"] = round(hidden * ds, 2)
+    return out
+
+
+def surface_for_view(hm, max_points=20000):
+    """3D 보기용으로 솎은 격자: dict(nx, ny, step_mm, h(행 우선, 못 잰 곳 None), hmax)."""
+    h = hm["h"]
+    step = int(max(1, np.ceil(np.sqrt(h.size / max_points))))
+    sub = h[::step, ::step]
+    return {"nx": int(sub.shape[1]), "ny": int(sub.shape[0]), "step_mm": float(hm["g"] * step),
+            "hmax": float(max(2.0, np.ceil(hm["max_mm"]))),
+            "h": [None if not np.isfinite(v) else round(float(v), 2) for v in sub.ravel()]}
+
+
+def write_ply(path, scene, hm):
+    """판 좌표계 점구름 (x, y = 판 위 mm, z = 판에서의 높이 mm, 색) 을 이진 PLY 로. MeshLab·CloudCompare 로 열린다.
+    돌려주는 것: 점 개수."""
+    n, o, e1, e2 = hm["n"], hm["o"], hm["e1"], hm["e2"]
+    P = scene.P.reshape(-1, 3)
+    ok = scene.valid.reshape(-1).copy()
+    d = P @ n.astype(np.float32) - np.float32(o @ n)
+    x = P @ e1.astype(np.float32) - np.float32(o @ e1)
+    y = P @ e2.astype(np.float32) - np.float32(o @ e2)
+    rows, cols = hm["h"].shape
+    ok &= (d > HMAP_H_RANGE_MM[0]) & (d < HMAP_H_RANGE_MM[1])
+    ok &= (x >= hm["x0"]) & (x <= hm["x0"] + (cols - 1) * hm["g"]) & (y >= hm["y0"]) & (y <= hm["y0"] + (rows - 1) * hm["g"])
+    uv = np.rint(scene.uv.reshape(-1, 2)[ok]).astype(np.int64)
+    ch, cw = scene.color.shape[:2]
+    inside = (uv[:, 0] >= 0) & (uv[:, 0] < cw) & (uv[:, 1] >= 0) & (uv[:, 1] < ch)
+    rgb = np.full((int(ok.sum()), 3), 128, np.uint8)
+    rgb[inside] = scene.color[uv[inside, 1], uv[inside, 0]][:, ::-1]
+    rec = np.zeros(int(ok.sum()), dtype=[("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("r", "u1"), ("g", "u1"), ("b", "u1")])
+    rec["x"], rec["y"], rec["z"] = x[ok], y[ok], d[ok]
+    rec["r"], rec["g"], rec["b"] = rgb[:, 0], rgb[:, 1], rgb[:, 2]
+    with open(path, "wb") as f:
+        f.write(("ply\nformat binary_little_endian 1.0\ncomment plate frame: x right, y down in the shown photo, "
+                 "z = height above plate, mm\nelement vertex %d\nproperty float x\nproperty float y\nproperty float z\n"
+                 "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n" % len(rec)).encode("ascii"))
+        rec.tofile(f)
+    return len(rec)
+
+
 # ─────────────────────────── 실행 ───────────────────────────
 
 def main(argv=None):

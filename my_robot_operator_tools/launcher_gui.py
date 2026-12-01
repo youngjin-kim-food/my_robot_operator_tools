@@ -3512,7 +3512,7 @@ class LauncherGui:
         right.pack(side="right")
         self._camera_btn = _btn(right, "관제 카메라", self.open_camera, font=FB(12), padx=18, pady=9)
         self._camera_btn.pack(side="left", padx=(0, 12))
-        Tooltip(self._camera_btn, "관제 카메라의 실시간 화면과 [판 기울기 재기] 를 브라우저로 엽니다. "
+        Tooltip(self._camera_btn, "관제 카메라의 실시간 화면과 [깊이로 재기](높이 지도) 를 브라우저로 엽니다. "
                                   "로봇이 꺼져 있어도 되고, 로봇을 움직이지 않습니다.")
         jog_item = COMMAND_BY_LABEL["Joint Jog"]
         self._jog_quick = _btn(right, "툭툭 조그", lambda it=jog_item: self.launch(it),
