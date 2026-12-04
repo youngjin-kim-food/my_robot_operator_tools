@@ -16,12 +16,17 @@
     [기록 저장] 은 ~/experiment_records/camera_measure/<시각>/ 에 깊이 원본·사진·결과를 남긴다.
     판을 누른 뒤 [높이 지도 만들기]: 판을 정면으로 편 높이 그림. 두 점을 누르면 그 선의 단면(높이·폭·단면적),
     쌓인 부피, 3D 로 돌려 보기. 기록에는 높이 격자(heightmap.npy)와 판 좌표 점구름(cloud.ply)도 남는다.
+  - 둘째 카메라 (2026-12-04): USB 카메라를 하나 더 꽂으면 화면이 둘이 된다 (Gemini = 판을 가까이서 재는
+    카메라, 둘째 = 전체를 보는 카메라). 둘째는 Orbbec 도 노트북 내장도 아닌 USB 카메라 가운데 첫 번째를
+    자동으로 잡는다. 꽂거나 뽑으면 2초 안에 화면이 생기고 사라진다. 사진 저장·180° 돌리기는 카메라마다 따로.
+    깊이를 찍는 동안에도 둘째 화면은 안 멈춘다.
 
 사용법:
     python3 camera_web.py --open     # 서버가 없으면 뒤에서 띄우고 브라우저를 연다
     python3 camera_web.py --serve    # 앞에서 서버만
     python3 camera_web.py --url      # 노트북·휴대폰용 주소 출력
     python3 camera_web.py --serve --device /dev/video6   # 카메라를 직접 고를 때
+    python3 camera_web.py --serve --device2 /dev/video8  # 둘째 카메라를 직접 고를 때
 
 ⚠️ 로봇을 움직이는 명령은 없다. 영상 보기·사진 저장만.
 ⚠️ 실시간 영상은 컬러만 (일반 웹캠처럼 연다). 깊이는 잴 때만 Orbbec SDK 로 찍는다.
@@ -64,18 +69,22 @@ REOPEN_GRACE_S = 6.0        # 깊이를 찍은 뒤 영상 장치가 돌아올 �
 NAME_HINTS = ("orbbec", "gemini")
 ORBBEC_VENDOR = "2bc5"      # USB 제조사 번호
 BUSY_MSG = "카메라를 다른 프로그램이 쓰고 있습니다 (OrbbecViewer 를 닫으세요)"
+BUILTIN_HINTS = ("integrated",)     # 노트북 내장 카메라 이름 (사람을 비추므로 둘째 카메라로 안 잡는다)
+CAM2_NONE_MSG = "둘째 카메라가 안 보입니다 (USB 연결 확인)"
+CAM2_BUSY_MSG = "둘째 카메라를 다른 프로그램이 쓰고 있습니다"
+CAM2_SUFFIX = "_cam2"               # 둘째 카메라로 저장한 사진 이름 끝
 
 
 # ─────────────────────────── 설정 ───────────────────────────
 
 def load_settings(path=SETTINGS_FILE):
-    """{"rotate180": bool}. 파일이 없거나 깨졌으면 기본값."""
+    """{"rotate180": bool, "rotate180_2": bool} (_2 = 둘째 카메라). 파일이 없거나 깨졌으면 기본값."""
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
-        return {"rotate180": d.get("rotate180") is True}
+        return {"rotate180": d.get("rotate180") is True, "rotate180_2": d.get("rotate180_2") is True}
     except (OSError, ValueError, AttributeError):
-        return {"rotate180": False}
+        return {"rotate180": False, "rotate180_2": False}
 
 
 def save_settings(settings, path=SETTINGS_FILE):
@@ -118,9 +127,68 @@ def orbbec_on_usb(usb_root="/sys/bus/usb/devices"):
     return False
 
 
+def _read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def list_other_cameras(sys_root="/sys/class/video4linux"):
+    """둘째 카메라 후보: USB 로 꽂은 카메라 가운데 Orbbec 도 노트북 내장도 아닌 것. [(경로, 이름)]
+
+    영상이 나오는 장치(index 0)만. USB 가 아닌 것(가상 카메라 등)은 뺀다. 내장 카메라는 USB 에
+    '고정'(removable = fixed)으로 나오거나 이름에 Integrated 가 있다. 장치를 열지는 않는다 (가볍다).
+    """
+    out = []
+    for d in sorted(glob.glob(os.path.join(sys_root, "video*")),
+                    key=lambda p: int("".join(c for c in os.path.basename(p) if c.isdigit()) or 0)):
+        name = _read_text(os.path.join(d, "name"))
+        if not name or _read_text(os.path.join(d, "index")) != "0":
+            continue
+        usb = os.path.dirname(os.path.realpath(os.path.join(d, "device")))     # 영상 장치 → USB 장치 폴더
+        vendor = _read_text(os.path.join(usb, "idVendor")).lower()
+        if not vendor:                                                          # USB 카메라가 아니다
+            continue
+        product = _read_text(os.path.join(usb, "product"))
+        low = (name + " " + product).lower()
+        if vendor == ORBBEC_VENDOR or any(h in low for h in NAME_HINTS):
+            continue
+        if _read_text(os.path.join(usb, "removable")).lower() == "fixed" or any(h in low for h in BUILTIN_HINTS):
+            continue
+        out.append(("/dev/" + os.path.basename(d), product or name))
+    return out
+
+
 def _v4l2_capture(path):
     import cv2
     return cv2.VideoCapture(path, cv2.CAP_V4L2)
+
+
+def open_plain(device=None, find=list_other_cameras, make_cap=_v4l2_capture):
+    """둘째 카메라(보통 USB 카메라)를 연다. (cap, 경로) 또는 (None, 못 연 까닭).
+
+    후보를 차례로 열어 영상이 실제로 오는 첫 장치를 쓴다. 켠 직후 몇 장은 빈 화면을 주는 카메라가
+    있어서 세 번까지 읽어 본다.
+    """
+    import cv2
+    paths = [device] if device else [p for p, _ in find()]
+    if not paths:
+        return None, CAM2_NONE_MSG
+    for path in paths:
+        cap = make_cap(path)
+        if cap.isOpened():
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, WIDTH)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            for _ in range(3):
+                ok, frame = cap.read()
+                if ok and frame is not None:
+                    return cap, path
+        cap.release()
+    return None, CAM2_BUSY_MSG
 
 
 def open_capture(device=None, candidates=None, make_cap=_v4l2_capture, on_usb=orbbec_on_usb):
@@ -178,8 +246,10 @@ class CameraService:
     """보는 사람이 있을 때만 카메라를 열어 최신 JPEG 한 장을 들고 있는다."""
 
     def __init__(self, opener=open_capture, device=None, fps=STREAM_FPS,
-                 idle_release_s=IDLE_RELEASE_S, retry_s=RETRY_S, snap_dir=SNAP_DIR, rotate180=False):
+                 idle_release_s=IDLE_RELEASE_S, retry_s=RETRY_S, snap_dir=SNAP_DIR, rotate180=False,
+                 snap_suffix=""):
         self.opener, self.device = opener, device
+        self.snap_suffix = snap_suffix      # 저장 사진 이름 끝 (둘째 카메라는 "_cam2")
         self.rotate180 = bool(rotate180)    # 화면을 180° 돌린다 (시각 글자는 돌린 뒤에 찍어 바로 선다)
         self.period = 1.0 / fps
         self.idle_release_s, self.retry_s, self.snap_dir = idle_release_s, retry_s, snap_dir
@@ -247,11 +317,11 @@ class CameraService:
         if jpeg is None:
             raise RuntimeError(why)
         os.makedirs(self.snap_dir, exist_ok=True)
-        path = os.path.join(self.snap_dir, datetime.now().strftime("%Y%m%d_%H%M%S") + ".jpg")
-        n = 1
+        stem = os.path.join(self.snap_dir, datetime.now().strftime("%Y%m%d_%H%M%S") + self.snap_suffix)
+        path, n = stem + ".jpg", 1
         while os.path.exists(path):
             n += 1
-            path = path[:-4].split("_n")[0] + f"_n{n}.jpg"
+            path = f"{stem}_n{n}.jpg"
         with open(path, "wb") as f:
             f.write(jpeg)
         return path
@@ -680,7 +750,21 @@ class Measure:
 BOUNDARY = "frame"
 
 
-def make_handler(svc, key, lan_url, measure=None, settings_path=None):
+def make_handler(svc, key, lan_url, measure=None, settings_path=None, svc2=None, find2=None):
+    """svc2 = 둘째 카메라 서비스 (없으면 화면 하나), find2() = 지금 꽂힌 둘째 카메라 후보 [(경로, 이름)]."""
+    def cam2_status():
+        if svc2 is None:
+            return None
+        try:
+            found = find2() if find2 else []
+        except OSError:
+            found = []
+        return dict(svc2.status(), present=bool(found), name=found[0][1] if found else "")
+
+    def pick(n):
+        """카메라 번호(1 또는 2) → 서비스. 없는 번호면 None."""
+        return svc if n == 1 else svc2 if n == 2 else None
+
     class H(BaseHTTPRequestHandler):
         server_version = "CameraWeb/1"
         protocol_version = "HTTP/1.1"
@@ -707,18 +791,18 @@ def make_handler(svc, key, lan_url, measure=None, settings_path=None):
             self.end_headers()
             self.wfile.write(body)
 
-        def _stream(self):
+        def _stream(self, cam):
             self.send_response(200)
             self.send_header("Content-Type", f"multipart/x-mixed-replace; boundary={BOUNDARY}")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
-            svc.add_viewer(1)
+            cam.add_viewer(1)
             seq = -1
             try:
                 while True:
-                    jpeg, seq = svc.wait_frame(seq)
+                    jpeg, seq = cam.wait_frame(seq)
                     if jpeg is None:                     # 카메라 없음: 연결은 두고 기다린다
                         self.wfile.write(b"\r\n")        # 끊긴 브라우저를 여기서 알아챈다
                         self.wfile.flush()
@@ -731,7 +815,7 @@ def make_handler(svc, key, lan_url, measure=None, settings_path=None):
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
             finally:
-                svc.add_viewer(-1)
+                cam.add_viewer(-1)
 
         def do_GET(self):
             path, q = self._q()
@@ -741,11 +825,13 @@ def make_handler(svc, key, lan_url, measure=None, settings_path=None):
                 return self._send(200, PAGE_HTML.replace("__LAN_URL__", lan_url).replace("__UI__", UI_VERSION),
                                   "text/html; charset=utf-8")
             if path == "/stream.mjpg":
-                return self._stream()
+                return self._stream(svc)
+            if path == "/stream2.mjpg" and svc2 is not None:
+                return self._stream(svc2)
             if path == "/status":                    # 상태만 본다 (카메라를 켜 두는 건 영상 연결이다)
-                return self._send(200, dict(svc.status(), ui=UI_VERSION))
-            if path == "/snapshot.jpg":
-                jpeg, why = svc.latest()
+                return self._send(200, dict(svc.status(), ui=UI_VERSION, cam2=cam2_status()))
+            if path == "/snapshot.jpg" or (path == "/snapshot2.jpg" and svc2 is not None):
+                jpeg, why = (svc if path == "/snapshot.jpg" else svc2).latest()
                 if jpeg is None:
                     return self._send(503, {"error": why})
                 return self._send(200, jpeg, "image/jpeg")
@@ -791,25 +877,32 @@ def make_handler(svc, key, lan_url, measure=None, settings_path=None):
                 body = self._body()
             except (ValueError, UnicodeDecodeError) as exc:
                 return self._send(400, {"error": f"요청을 못 읽었습니다: {exc}"})
+            if path in ("/save", "/rotate"):
+                n = body.get("cam", 1)                      # 1 = 재는 카메라(Gemini), 2 = 둘째 카메라
+                target = pick(n) if isinstance(n, int) and not isinstance(n, bool) else None
+                if target is None:
+                    return self._send(400, {"error": "cam 은 1 또는 2 (2 는 둘째 카메라가 있을 때)"})
             if path == "/save":
                 try:
-                    return self._send(200, {"saved": svc.save_snapshot()})
+                    return self._send(200, {"saved": target.save_snapshot(), "cam": n})
                 except (RuntimeError, OSError) as exc:
                     return self._send(503, {"error": str(exc)})
             if path == "/rotate":
                 on = body.get("on")
                 if not isinstance(on, bool):
                     return self._send(400, {"error": "on 은 true 또는 false"})
-                svc.rotate180 = on
+                target.rotate180 = on
                 kept = True
                 if settings_path:
                     try:
-                        save_settings({"rotate180": on}, settings_path)
+                        cur = load_settings(settings_path)  # 다른 카메라의 설정은 그대로 둔다
+                        cur["rotate180" if n == 1 else "rotate180_2"] = on
+                        save_settings(cur, settings_path)
                     except OSError:
                         kept = False                        # 화면은 돌아가지만 다시 켜면 잊는다
-                if measure is not None:
+                if n == 1 and measure is not None:
                     measure.rerender()
-                return self._send(200, {"rotate180": on, "kept": kept})
+                return self._send(200, {"rotate180": on, "kept": kept, "cam": n})
             if path.startswith("/measure/") and measure is not None:
                 try:
                     mid = str(body.get("id", ""))
@@ -848,9 +941,10 @@ def make_handler(svc, key, lan_url, measure=None, settings_path=None):
     return H
 
 
-def make_server(svc, key, host="0.0.0.0", port=PORT, measure=None, settings_path=None):
+def make_server(svc, key, host="0.0.0.0", port=PORT, measure=None, settings_path=None, svc2=None, find2=None):
     lan_url = f"http://{lan_ip()}:{port}/?k={key}"
-    httpd = ThreadingHTTPServer((host, port), make_handler(svc, key, lan_url, measure, settings_path))
+    httpd = ThreadingHTTPServer((host, port),
+                                make_handler(svc, key, lan_url, measure, settings_path, svc2, find2))
     httpd.daemon_threads = True
     return httpd, lan_url
 
@@ -869,10 +963,17 @@ PAGE_HTML = """<!doctype html>
   :root { --lav100:#E8E2F3; --lav200:#D7CAE9; --purple:#9558B2; --ink:#171717; --gray700:#4A515A;
           --gray100:#EEEEF1; --gray300:#D5D7DB; --green:#43B66F; --coral:#EB5548; }
   * { box-sizing: border-box; }
+  [hidden] { display:none !important; }     /* display 를 정한 요소(.msg, .pill, canvas)도 hidden 이면 숨긴다 */
   body { margin:0; background:#fff; color:var(--ink);
          font-family: Pretendard, "Pretendard Variable", "Noto Sans KR", system-ui, sans-serif; }
   .bar { height:6px; background:linear-gradient(90deg, var(--lav200), #fff); }
   main { max-width:1100px; margin:0 auto; padding:16px; }
+  main.two { max-width:1700px; }            /* 카메라가 둘이면 넓게, 화면을 나란히 */
+  main.two #mcard { max-width:1068px; }
+  .views { display:grid; gap:14px; grid-template-columns:minmax(0,1fr); }
+  @media (min-width:900px) { main.two .views { grid-template-columns:minmax(0,1fr) minmax(0,1fr); } }
+  .vt { font-size:15px; font-weight:600; margin:2px 2px 8px; }
+  .vt small { font-weight:400; color:var(--gray700); margin-left:6px; }
   h1 { font-size:22px; margin:8px 0 12px; }
   .card { background:var(--lav100); border-radius:16px; padding:12px; }
   .view { position:relative; background:#111; border-radius:12px; overflow:hidden; aspect-ratio:16/9; }
@@ -890,7 +991,7 @@ PAGE_HTML = """<!doctype html>
   button.sub.active { border:2px solid var(--purple); background:#F5EEFA; padding:9px 15px; }
   button:disabled { opacity:.5; cursor:default; }
   .note { font-size:13px; color:var(--gray700); margin-top:10px; word-break:break-all; }
-  #saved, #msaved { font-size:14px; color:var(--gray700); word-break:break-all; }
+  #saved, #saved2, #msaved { font-size:14px; color:var(--gray700); word-break:break-all; }
   h2 { font-size:18px; margin:0 0 6px; }
   .card + .card { margin-top:16px; }
   .steps { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
@@ -920,20 +1021,41 @@ PAGE_HTML = """<!doctype html>
 <h1>관제 카메라</h1>
 <div class="warn" id="uinote" hidden>서버가 새 버전으로 바뀌었습니다. <button class="sub" onclick="location.reload()">새로고침</button></div>
 <div class="card">
-  <div class="view" id="view">
-    <img id="cam" alt="카메라 화면">
-    <div class="msg" id="msg">카메라를 켜는 중…</div>
-  </div>
-  <div class="row">
-    <span class="pill"><span class="dot" id="dot"></span><span id="state">확인 중</span></span>
-    <span class="pill" id="info" hidden></span>
-    <button id="save">사진 저장</button>
-    <button class="sub" id="full">전체 화면</button>
-    <button class="sub" id="rot">화면 180° 돌리기</button>
-    <span id="saved"></span>
+  <div class="views">
+    <div class="cell">
+      <div class="vt" id="t1" hidden>재는 카메라<small>Gemini 2 (깊이)</small></div>
+      <div class="view" id="view">
+        <img id="cam" alt="카메라 화면">
+        <div class="msg" id="msg">카메라를 켜는 중…</div>
+      </div>
+      <div class="row">
+        <span class="pill"><span class="dot" id="dot"></span><span id="state">확인 중</span></span>
+        <span class="pill" id="info" hidden></span>
+        <button id="save">사진 저장</button>
+        <button class="sub" id="full">전체 화면</button>
+        <button class="sub" id="rot">화면 180° 돌리기</button>
+        <span id="saved"></span>
+      </div>
+    </div>
+    <div class="cell" id="cell2" hidden>
+      <div class="vt">전체 보기 카메라<small id="name2"></small></div>
+      <div class="view" id="view2">
+        <img id="cam2" alt="둘째 카메라 화면">
+        <div class="msg" id="msg2">카메라를 켜는 중…</div>
+      </div>
+      <div class="row">
+        <span class="pill"><span class="dot" id="dot2"></span><span id="state2">확인 중</span></span>
+        <span class="pill" id="info2" hidden></span>
+        <button id="save2">사진 저장</button>
+        <button class="sub" id="full2">전체 화면</button>
+        <button class="sub" id="rot2">화면 180° 돌리기</button>
+        <span id="saved2"></span>
+      </div>
+    </div>
   </div>
   <div class="note">다른 기기에서 볼 주소: __LAN_URL__<br>
-  이 화면을 닫으면 10초 뒤 카메라가 꺼집니다. 로봇을 움직이는 기능은 없습니다.</div>
+  이 화면을 닫으면 10초 뒤 카메라가 꺼집니다. 로봇을 움직이는 기능은 없습니다.<br>
+  USB 카메라를 하나 더 꽂으면 '전체 보기' 화면이 옆에 생깁니다 (노트북 내장 카메라는 안 씁니다).</div>
 </div>
 
 <div class="card" id="mcard">
@@ -975,72 +1097,95 @@ PAGE_HTML = """<!doctype html>
 <script>
 const K = new URLSearchParams(location.search).get('k') || '';
 const UI = '__UI__';
+const $ = (id) => document.getElementById(id);
 let DOWN = false;
-const cam = document.getElementById('cam'), msg = document.getElementById('msg');
-const dot = document.getElementById('dot'), state = document.getElementById('state');
-const info = document.getElementById('info'), saved = document.getElementById('saved');
-function start() { cam.src = '/stream.mjpg?k=' + encodeURIComponent(K) + '&t=' + Date.now(); }
-cam.onerror = () => setTimeout(start, 2000);
+// 화면 하나(카메라 하나)의 영상·상태·단추. n = 카메라 번호, sfx = 요소 이름 끝 ('' 또는 '2')
+function mkView(n, sfx) {
+  const v = {n: n, on: false, rot: null, cam: $('cam' + sfx), msg: $('msg' + sfx), dot: $('dot' + sfx),
+             state: $('state' + sfx), info: $('info' + sfx), saved: $('saved' + sfx), rotb: $('rot' + sfx)};
+  v.start = () => { v.on = true; v.cam.src = '/stream' + sfx + '.mjpg?k=' + encodeURIComponent(K) + '&t=' + Date.now(); };
+  v.stop = () => { v.on = false; v.cam.src = ''; };
+  v.cam.onerror = () => setTimeout(() => { if (v.on && !document.hidden) v.start(); }, 2000);   // 끈 화면은 다시 안 잇는다
+  v.setRot = (on) => {
+    const changed = v.rot !== null && v.rot !== on;
+    v.rot = on;
+    v.rotb.classList.toggle('active', on);
+    v.rotb.textContent = on ? '화면 180° 돌림 (켜짐)' : '화면 180° 돌리기';
+    if (changed && n === 1) mrefresh();                    // 재는 카메라를 돌리면 찍어 둔 사진도 돈다
+  };
+  v.show = (s) => {
+    const starting = s.state === '꺼짐' || s.state.startsWith('카메라를 켜는 중');
+    v.dot.className = 'dot ' + (s.live ? 'on' : (starting ? '' : 'bad'));
+    v.state.textContent = s.live ? '켜짐' : (starting ? '켜는 중' : s.state);
+    v.msg.hidden = s.live; if (!s.live) v.msg.textContent = starting ? '카메라를 켜는 중…' : s.state;
+    v.info.hidden = !s.live;
+    if (s.live) v.info.textContent = s.width + '×' + s.height + ' · 보는 기기 ' + s.viewers;
+    v.setRot(!!s.rotate180);
+  };
+  v.down = () => {
+    v.dot.className = 'dot bad'; v.state.textContent = '서버 연결 끊김'; v.info.hidden = true;
+    v.msg.hidden = false; v.msg.textContent = '로봇 PC 의 카메라 서버에 연결할 수 없습니다';
+  };
+  $('save' + sfx).onclick = async (ev) => {
+    ev.target.disabled = true; v.saved.textContent = '저장 중…';
+    try {
+      const r = await fetch('/save?k=' + encodeURIComponent(K), {method: 'POST',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({cam: n})});
+      const j = await r.json();
+      v.saved.textContent = r.ok ? '저장: ' + j.saved : '저장 실패: ' + j.error;
+    } catch (e) { v.saved.textContent = '저장 실패: 서버 연결 끊김'; }
+    ev.target.disabled = false;
+  };
+  $('full' + sfx).onclick = () => {
+    const box = $('view' + sfx);
+    if (document.fullscreenElement) document.exitFullscreen(); else if (box.requestFullscreen) box.requestFullscreen();
+  };
+  v.rotb.onclick = async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const r = await fetch('/rotate?k=' + encodeURIComponent(K), {method: 'POST',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({on: !v.rot, cam: n})});
+      const j = await r.json();
+      if (r.ok) { v.setRot(j.rotate180); v.saved.textContent = j.kept ? '' : '돌렸지만 설정을 저장하지 못했습니다'; }
+      else v.saved.textContent = '돌리기 실패: ' + (j.error || r.status);
+    } catch (e) { v.saved.textContent = '돌리기 실패: 서버 연결 끊김'; }
+    ev.target.disabled = false;
+  };
+  return v;
+}
+const V1 = mkView(1, ''), V2 = mkView(2, '2');
+function setTwo(c2) {                    // 둘째 카메라가 꽂혔나: 화면을 나란히 놓거나 하나로 되돌린다
+  const cell = $('cell2'), on = !!c2;
+  if (on) $('name2').textContent = c2.name || '';
+  if (on === !cell.hidden) return;
+  cell.hidden = !on; $('t1').hidden = !on;
+  document.querySelector('main').classList.toggle('two', on);
+  if (on) { if (!document.hidden) V2.start(); } else V2.stop();
+}
 async function poll() {
   if (document.hidden) return;
   try {
     const r = await fetch('/status?k=' + encodeURIComponent(K), {cache:'no-store'});
     const s = await r.json();
-    if (DOWN) { DOWN = false; start(); }                  // 서버가 돌아왔다: 끊긴 영상을 다시 잇는다
-    if (s.ui && s.ui !== UI) document.getElementById('uinote').hidden = false;
-    const starting = s.state === '꺼짐' || s.state.startsWith('카메라를 켜는 중');
-    dot.className = 'dot ' + (s.live ? 'on' : (starting ? '' : 'bad'));
-    state.textContent = s.live ? '켜짐' : (starting ? '켜는 중' : s.state);
-    msg.hidden = s.live; if (!s.live) msg.textContent = starting ? '카메라를 켜는 중…' : s.state;
-    info.hidden = !s.live;
-    if (s.live) info.textContent = s.width + '×' + s.height + ' · 보는 기기 ' + s.viewers;
-    setRot(!!s.rotate180);
+    if (DOWN) { DOWN = false; for (const v of [V1, V2]) if (v.on) v.start(); }   // 서버가 돌아왔다: 끊긴 영상을 다시 잇는다
+    if (s.ui && s.ui !== UI) $('uinote').hidden = false;
+    V1.show(s);
+    const c2 = s.cam2 && s.cam2.present ? s.cam2 : null;
+    setTwo(c2);
+    if (c2) V2.show(c2);
   } catch (e) {
     DOWN = true;
-    dot.className = 'dot bad'; state.textContent = '서버 연결 끊김';
-    msg.hidden = false; msg.textContent = '로봇 PC 의 카메라 서버에 연결할 수 없습니다';
+    V1.down(); V2.down();
   }
 }
-document.getElementById('save').onclick = async (ev) => {
-  ev.target.disabled = true; saved.textContent = '저장 중…';
-  try {
-    const r = await fetch('/save?k=' + encodeURIComponent(K), {method:'POST'});
-    const j = await r.json();
-    saved.textContent = r.ok ? '저장: ' + j.saved : '저장 실패: ' + j.error;
-  } catch (e) { saved.textContent = '저장 실패: 서버 연결 끊김'; }
-  ev.target.disabled = false;
-};
-document.getElementById('full').onclick = () => {
-  const v = document.getElementById('view');
-  if (document.fullscreenElement) document.exitFullscreen(); else if (v.requestFullscreen) v.requestFullscreen();
-};
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) cam.src = ''; else { start(); poll(); }
+  if (document.hidden) { V1.stop(); V2.stop(); }
+  else { V1.start(); if (!$('cell2').hidden) V2.start(); poll(); }
 });
-let ROT = null;
-function setRot(on) {
-  if (ROT !== null && ROT !== on && typeof mrefresh === 'function') mrefresh();   // 다른 기기가 돌렸다
-  ROT = on;
-  const b = document.getElementById('rot');
-  b.classList.toggle('active', on);
-  b.textContent = on ? '화면 180° 돌림 (켜짐)' : '화면 180° 돌리기';
-}
-document.getElementById('rot').onclick = async (ev) => {
-  ev.target.disabled = true;
-  try {
-    const r = await fetch('/rotate?k=' + encodeURIComponent(K), {method: 'POST',
-      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({on: !ROT})});
-    const j = await r.json();
-    if (r.ok) { ROT = j.rotate180; setRot(ROT); mrefresh(); saved.textContent = j.kept ? '' : '돌렸지만 설정을 저장하지 못했습니다'; }
-    else saved.textContent = '돌리기 실패: ' + (j.error || r.status);
-  } catch (e) { saved.textContent = '돌리기 실패: 서버 연결 끊김'; }
-  ev.target.disabled = false;
-};
-start(); poll(); setInterval(poll, 2000);
+V1.start(); poll(); setInterval(poll, 2000);
 
 // ── 깊이로 재기
 const M = {id: null, role: 'plate', res: null, busy: false};
-const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 async function mpost(path, body) {
   const r = await fetch(path + '?k=' + encodeURIComponent(K), {method: 'POST',
@@ -1318,10 +1463,18 @@ UI_VERSION = __import__("hashlib").sha1(PAGE_HTML.encode("utf-8")).hexdigest()[:
 
 # ─────────────────────────── 실행 ───────────────────────────
 
-def serve(port=PORT, host="0.0.0.0", device=None):
+def serve(port=PORT, host="0.0.0.0", device=None, device2=None):
     key = load_key()
-    svc = CameraService(device=device, rotate180=load_settings()["rotate180"])
-    httpd, lan_url = make_server(svc, key, host, port, measure=Measure(svc), settings_path=SETTINGS_FILE)
+    conf = load_settings()
+    svc = CameraService(device=device, rotate180=conf["rotate180"])
+    svc2 = CameraService(opener=open_plain, device=device2, rotate180=conf["rotate180_2"], snap_suffix=CAM2_SUFFIX)
+    if device2:                                     # 직접 고른 장치: 그 파일이 있으면 '꽂혀 있다'
+        def find2():
+            return [(device2, os.path.basename(device2))] if os.path.exists(device2) else []
+    else:
+        find2 = list_other_cameras
+    httpd, lan_url = make_server(svc, key, host, port, measure=Measure(svc), settings_path=SETTINGS_FILE,
+                                 svc2=svc2, find2=find2)
     print(f"관제 카메라 웹: {lan_url}  (이 PC: http://localhost:{port}/?k={key})", flush=True)
     httpd.serve_forever()
 
@@ -1349,12 +1502,14 @@ def main(argv=None):
     ap.add_argument("--url", action="store_true", help="노트북·휴대폰용 주소를 출력")
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--device", default=None, help="카메라 장치 경로 (기본: Orbbec 컬러를 자동으로 찾음)")
+    ap.add_argument("--device2", default=None,
+                    help="둘째 카메라 장치 경로 (기본: Orbbec·노트북 내장이 아닌 USB 카메라를 자동으로 찾음)")
     a = ap.parse_args(argv)
     if a.url:
         print(f"http://{lan_ip()}:{a.port}/?k={load_key()}")
         return 0
     if a.serve:
-        serve(a.port, device=a.device)
+        serve(a.port, device=a.device, device2=a.device2)
         return 0
     open_ui(a.port)
     return 0

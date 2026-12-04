@@ -16,9 +16,13 @@
   9. 높이 지도: 판을 누른 뒤에만 만든다, 그림·부피·잡음, 두 점을 누르면 단면 (압출선 높이·폭), 지도가 바뀐 뒤의 옛
      누름은 409, 색 눈금을 누르면 거부, 선은 8개까지, 3D 보기 자료, 판을 다시 누르면 지도가 사라진다,
      화면을 돌리면 지도도 돌고 선은 지워진다, 기록 저장에 격자·그림·점구름이 들어간다
+ 10. 둘째 카메라: Orbbec·노트북 내장·가상 카메라가 아닌 USB 카메라만 찾는다, 영상이 오는 첫 장치를 연다,
+     꽂으면 상태에 보이고(상태만 봐서는 안 켠다) 뽑으면 사라진다, 영상·한 장·사진 저장(_cam2)·돌리기가 카메라마다
+     따로이고 설정 파일에 둘 다 남는다, 깊이를 찍는 동안에도 둘째는 안 멈춘다, 페이지가 찾는 요소가 다 있다
 """
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -72,13 +76,13 @@ class FakeCap:
 class World:
     """가짜 카메라 세상: available 을 끄면 못 연다."""
 
-    def __init__(self):
+    def __init__(self, why="카메라가 안 보입니다 (USB 연결 확인)"):
         self.available, self.opens, self.releases, self.reads = True, 0, 0, 0
-        self.break_once, self.caps = False, []
+        self.break_once, self.caps, self.why = False, [], why
 
     def opener(self, device=None):
         if not self.available:
-            return None, "카메라가 안 보입니다 (USB 연결 확인)"
+            return None, self.why
         self.opens += 1
         cap = FakeCap(self)
         self.caps.append(cap)
@@ -405,13 +409,14 @@ def main():
         check("열쇠 없으면 401", post(base + "/rotate", {"on": True}, key="nope")[0] == 401 and svc.rotate180 is False)
         check("on 이 참·거짓이 아니면 400", post(base + "/rotate", {"on": "yes"})[0] == 400 and post(base + "/rotate")[0] == 400)
         code, body = post(base + "/rotate", {"on": True})
-        check("돌리기 켬", code == 200 and body == {"rotate180": True, "kept": True}, str(body))
+        check("돌리기 켬", code == 200 and body == {"rotate180": True, "kept": True, "cam": 1}, str(body))
         time.sleep(0.2)
         where, im = red_corner()
         check("실시간 화면이 돌아간다 (표시가 오른쪽 아래로)", where == "오른쪽 아래", where)
         check("시각 글자는 그대로 왼쪽 아래 (바로 선다)", im[-30:-5, 5:150].max() > 200, str(im[-30:-5, 5:150].max()))
         check("상태에 보인다", json.loads(get(base + "/status")[1])["rotate180"] is True)
-        check("설정 파일에 남는다", CW.load_settings(conf) == {"rotate180": True}, str(CW.load_settings(conf)))
+        check("설정 파일에 남는다", CW.load_settings(conf) == {"rotate180": True, "rotate180_2": False},
+              str(CW.load_settings(conf)))
         svc2 = CW.CameraService(opener=w.opener, fps=50, idle_release_s=0.4, retry_s=0.1,
                                 rotate180=CW.load_settings(conf)["rotate180"])
         jpeg, _ = svc2.latest()
@@ -419,8 +424,9 @@ def main():
         check("다시 켜도 돌린 채로", im2[-25:, -35:, 2].mean() > 150)
         svc2.close()
         open(os.path.join(tmp, "bad.json"), "w").write("{깨짐")
-        check("설정 파일이 없거나 깨졌으면 안 돌림", CW.load_settings(os.path.join(tmp, "none.json")) == {"rotate180": False}
-              and CW.load_settings(os.path.join(tmp, "bad.json")) == {"rotate180": False})
+        off = {"rotate180": False, "rotate180_2": False}
+        check("설정 파일이 없거나 깨졌으면 안 돌림", CW.load_settings(os.path.join(tmp, "none.json")) == off
+              and CW.load_settings(os.path.join(tmp, "bad.json")) == off)
 
         seen["fail"] = False
         code, res = post(base + "/measure/capture")
@@ -459,7 +465,7 @@ def main():
         check("저장: rotated 표시, 겹친 그림은 돌린 것, 원본 사진은 그대로", rec["rotated"] is True
               and abs(ov[rv - 12, ru - 12].astype(int) - np.array(CD.PLATE_BGR)).sum() < 200
               and np.abs(raw.astype(int) - scene.color.astype(int)).max() < 12, str(rec["rotated"]))
-        check("돌리기 설정은 마지막 값으로", CW.load_settings(conf) == {"rotate180": True})
+        check("돌리기 설정은 마지막 값으로", CW.load_settings(conf)["rotate180"] is True)
 
         print("9. 높이 지도")
         post(base + "/rotate", {"on": False})
@@ -568,8 +574,186 @@ def main():
         check("멀고 비스듬하면 경고 (비껴 봄·잡음·1 mm 칸)", code == 200 and "비껴 봅니다" in wtxt and "1 mm" in wtxt, wtxt[:200])
 
         httpd.shutdown()
+
+        print("10. 둘째 카메라")
+        sysr = os.path.join(tmp, "sys2")
+
+        def usb_dev(port, vendor, product, removable):
+            """가짜 USB 장치 폴더를 만들고 그 안의 영상 인터페이스 경로를 준다."""
+            d = os.path.join(sysr, "devices", "usb1", port)
+            os.makedirs(os.path.join(d, port + ":1.0"))
+            for k, val in (("idVendor", vendor), ("product", product), ("removable", removable)):
+                if val is not None:
+                    open(os.path.join(d, k), "w").write(val + "\n")
+            return os.path.join(d, port + ":1.0")
+
+        def video(nr, name, idx, target=None):
+            d = os.path.join(sysr, "class", f"video{nr}")
+            os.makedirs(d)
+            open(os.path.join(d, "name"), "w").write(name + "\n")
+            open(os.path.join(d, "index"), "w").write(f"{idx}\n")
+            if target:
+                os.symlink(target, os.path.join(d, "device"))
+
+        builtin = usb_dev("1-6", "174f", "Integrated Camera", "fixed")
+        orb = usb_dev("2-2", "2BC5", "Orbbec(R) Gemini(TM)", "removable")
+        ardu = usb_dev("2-3.1", "0c45", "Arducam USB Camera", "removable")
+        other = usb_dev("1-4", "1234", "USB 2.0 Camera", "unknown")
+        lid = usb_dev("1-7", "5986", "Integrated Webcam", "unknown")       # 내장인데 '고정' 표시가 없는 노트북
+        fixed = usb_dev("1-9", "04f2", "HD Webcam", "fixed")               # 이름은 평범한데 '고정'
+        bare = usb_dev("1-8", "abcd", None, "removable")                   # 제품 이름이 없는 카메라
+        video(0, "Integrated Camera: Integrated C", 0, builtin)
+        video(1, "Integrated Camera: Integrated C", 1, builtin)
+        video(2, "Orbbec(R) Gemini(TM): Orbbec Ge", 0, orb)
+        video(3, "USB Camera", 0, orb)                                      # 이름은 평범해도 제조사가 Orbbec
+        video(12, "Arducam USB Camera: Arducam USB", 0, ardu)
+        video(13, "Arducam USB Camera: Arducam USB", 1, ardu)               # 보조 장치 (영상이 안 나온다)
+        video(8, "USB 2.0 Camera: USB 2.0 Camera", 0, other)
+        video(9, "Integrated Webcam: Integrated W", 0, lid)
+        video(10, "HD Webcam: HD Webcam", 0, fixed)
+        video(20, "OBS Virtual Camera", 0)                                  # USB 가 아니다
+        video(21, "UVC Camera (abcd:0001)", 0, bare)
+        os.makedirs(os.path.join(sysr, "class", "video99"))
+        found = CW.list_other_cameras(os.path.join(sysr, "class"))
+        check("Orbbec·내장·가상·보조 장치는 빼고 번호 순서",
+              [pth for pth, _ in found] == ["/dev/video8", "/dev/video12", "/dev/video21"], str(found))
+        check("이름은 USB 제품 이름, 없으면 장치 이름",
+              [nm for _, nm in found] == ["USB 2.0 Camera", "Arducam USB Camera", "UVC Camera (abcd:0001)"], str(found))
+        check("장치가 하나도 없어도 빈 목록", CW.list_other_cameras(os.path.join(tmp, "nowhere")) == [])
+
+        alive, skip, log2 = {"/dev/b"}, {}, []
+
+        class Cam2Node:
+            def __init__(self, path):
+                self.path, self.props, self.n = path, {}, 0
+                log2.append(("open", path))
+
+            def isOpened(self):
+                return self.path in alive
+
+            def set(self, prop, val):
+                self.props[prop] = val
+                return True
+
+            def read(self):
+                self.n += 1
+                ok = self.n > skip.get(self.path, 0)
+                return ok, (np.zeros((4, 4, 3), np.uint8) if ok else None)
+
+            def release(self):
+                log2.append(("release", self.path))
+
+        two = lambda: [("/dev/a", "A"), ("/dev/b", "B")]  # noqa: E731
+        cap, why = CW.open_plain(find=lambda: [], make_cap=Cam2Node)
+        check("후보가 없으면 '안 보입니다'", cap is None and why == CW.CAM2_NONE_MSG, str(why))
+        cap, path = CW.open_plain(find=two, make_cap=Cam2Node)
+        check("안 열리는 장치는 건너뛰고 놓는다", cap is not None and path == "/dev/b" and ("release", "/dev/a") in log2
+              and ("release", "/dev/b") not in log2, str(log2))
+        check("1280x720 MJPG 를 요청", cap.props.get(cv2.CAP_PROP_FRAME_WIDTH) == 1280
+              and cap.props.get(cv2.CAP_PROP_FRAME_HEIGHT) == 720
+              and cap.props.get(cv2.CAP_PROP_FOURCC) == cv2.VideoWriter_fourcc(*"MJPG"))
+        skip["/dev/b"] = 2
+        cap, path = CW.open_plain(find=two, make_cap=Cam2Node)
+        check("켠 직후 빈 화면 두 장은 봐준다", cap is not None and path == "/dev/b" and cap.n == 3)
+        skip["/dev/b"] = 3
+        cap, why = CW.open_plain(find=two, make_cap=Cam2Node)
+        check("열리는데 영상이 안 오면 '다른 프로그램' + 놓는다", cap is None and why == CW.CAM2_BUSY_MSG
+              and log2[-1] == ("release", "/dev/b"), str(why))
+        skip.clear()
+        cap, path = CW.open_plain(device="/dev/b", find=lambda: [], make_cap=Cam2Node)
+        check("직접 고른 장치는 찾기를 건너뛴다", cap is not None and path == "/dev/b")
+
+        w2 = World(why=CW.CAM2_NONE_MSG)
+        svc2 = CW.CameraService(opener=w2.opener, fps=50, idle_release_s=0.4, retry_s=0.1,
+                                snap_dir=os.path.join(tmp, "snaps"), snap_suffix=CW.CAM2_SUFFIX)
+        plugged = {"on": False}
+        httpd, _ = CW.make_server(svc, KEY, host="127.0.0.1", port=0, measure=meas, settings_path=conf, svc2=svc2,
+                                  find2=lambda: [("/dev/video12", "Arducam USB Camera")] if plugged["on"] else [])
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        status = lambda: json.loads(get(base + "/status")[1])  # noqa: E731
+        c2 = status()["cam2"]
+        check("안 꽂혀 있으면 present 거짓", c2["present"] is False and c2["name"] == "" and c2["state"] == "꺼짐", str(c2))
+        plugged["on"] = True
+        c2 = status()["cam2"]
+        check("꽂으면 present 참 + 이름", c2["present"] is True and c2["name"] == "Arducam USB Camera", str(c2))
+        check("상태만 봐서는 둘째 카메라를 안 켠다", not wait(lambda: w2.opens > 0, 0.4) and status()["cam2"]["live"] is False)
+        opens1 = w.opens
+        r2 = urllib.request.urlopen(f"{base}/stream2.mjpg?k={KEY}", timeout=5)
+        buf = b""
+        while buf.count(b"--frame") < 3 and len(buf) < 400000:
+            buf += r2.read(2048)
+        parts = buf.split(b"--frame\r\n")[1:3]
+        check("둘째 영상: 경계마다 JPEG", len(parts) == 2 and all(
+            b"Content-Type: image/jpeg" in pt and pt.split(b"\r\n\r\n", 1)[1][:2] == b"\xff\xd8" for pt in parts))
+        st = status()
+        check("둘째만 봐서는 재는 카메라를 안 연다", w2.opens == 1 and w.opens == opens1 and st["cam2"]["viewers"] == 1
+              and st["cam2"]["live"] is True, f"{w2.opens} {w.opens} {opens1} {st['cam2']}")
+        check("열쇠 없으면 둘째 영상·한 장도 401", get(base + "/stream2.mjpg", key="")[0] == 401
+              and get(base + "/snapshot2.jpg", key="")[0] == 401)
+        code, body, ctype = get(base + "/snapshot2.jpg")
+        check("둘째 한 장 받기", code == 200 and ctype == "image/jpeg" and body[:2] == b"\xff\xd8")
+        (_, a1), (_, a2), (_, b1) = post(base + "/save", {"cam": 2}), post(base + "/save", {"cam": 2}), post(base + "/save")
+        names = [os.path.basename(x.get("saved", "")) for x in (a1, a2, b1)]
+        check("둘째 사진은 이름에 _cam2, 같은 초에도 따로, 첫째는 그대로", re.fullmatch(r"\d{8}_\d{6}_cam2\.jpg", names[0])
+              and "_cam2" in names[1] and names[0] != names[1] and "_cam2" not in names[2] and names[2].endswith(".jpg")
+              and all(os.path.isfile(x["saved"]) and os.path.dirname(x["saved"]) == os.path.join(tmp, "snaps")
+                      for x in (a1, a2, b1)) and (a1["cam"], b1["cam"]) == (2, 1), str(names))
+        check("cam 이 1·2 가 아니면 400", post(base + "/save", {"cam": 3})[0] == 400
+              and post(base + "/save", {"cam": True})[0] == 400
+              and post(base + "/rotate", {"on": True, "cam": "2"})[0] == 400)
+        before = svc.rotate180
+        code, body = post(base + "/rotate", {"on": True, "cam": 2})
+        check("둘째만 돌린다", code == 200 and body == {"rotate180": True, "kept": True, "cam": 2}
+              and svc2.rotate180 is True and svc.rotate180 is before, str(body))
+        check("설정 파일: 둘째 값이 들어가고 첫째 값은 그대로",
+              CW.load_settings(conf) == {"rotate180": before, "rotate180_2": True}, str(CW.load_settings(conf)))
+        time.sleep(0.2)
+        im2 = cv2.imdecode(np.frombuffer(get(base + "/snapshot2.jpg")[1], np.uint8), cv2.IMREAD_COLOR)
+        check("둘째 화면이 실제로 돌아간다 (표시가 오른쪽 아래로)", im2[-25:, -35:, 2].mean() > 150 > im2[:25, :35, 2].mean())
+        post(base + "/rotate", {"on": not before})
+        check("첫째를 바꿔도 둘째 설정은 남는다",
+              CW.load_settings(conf) == {"rotate180": not before, "rotate180_2": True}, str(CW.load_settings(conf)))
+        post(base + "/rotate", {"on": before, "cam": 1})
+        st = status()
+        check("상태에 카메라마다 돌림 표시", st["rotate180"] is before and st["cam2"]["rotate180"] is True)
+        boot = CW.load_settings(conf)
+        check("다시 켜면 둘 다 읽는다", boot == {"rotate180": before, "rotate180_2": True}, str(boot))
+
+        rel2, opens2 = w2.releases, w2.opens
+        code, res = post(base + "/measure/capture")
+        check("깊이를 찍는 동안에도 둘째 카메라는 안 놓는다", code == 200 and w2.releases == rel2 and w2.opens == opens2
+              and svc2.status()["live"] is True, f"{code} {w2.releases} {rel2} {w2.opens} {opens2}")
+
+        page = get(base + "/")[1].decode()
+        ids = set(re.findall(r'id="([^"]+)"', page))
+        used = set(re.findall(r"\$\('([A-Za-z0-9_]+)'\)", page))
+        check(f"페이지 스크립트가 찾는 요소 {len(used)}개가 다 있다", len(used) > 20 and used <= ids, str(sorted(used - ids)))
+        pair = [b + sfx for b in ("cam", "msg", "dot", "state", "info", "saved", "rot", "save", "full", "view")
+                for sfx in ("", "2")]
+        check("화면 둘의 요소가 짝이 맞다", all(x in ids for x in pair), str([x for x in pair if x not in ids]))
+
+        plugged["on"], w2.available, w2.break_once = False, False, True
+        check("뽑으면 present 거짓 + 까닭", wait(lambda: status()["cam2"]["present"] is False)
+              and wait(lambda: status()["cam2"]["state"] == CW.CAM2_NONE_MSG), str(status()["cam2"]))
+        code, body, _ = get(base + "/snapshot2.jpg")
+        check("뽑힌 뒤 한 장은 503 + 까닭", code == 503 and json.loads(body)["error"] == CW.CAM2_NONE_MSG, body.decode())
+        r2.close()
+        check("둘째도 나가면 놓는다", wait(lambda: svc2.status()["viewers"] == 0, 5)
+              and wait(lambda: svc2.status()["state"] == "꺼짐", 5), str(svc2.status()))
+        httpd.shutdown()
+
+        httpd, _ = CW.make_server(svc, KEY, host="127.0.0.1", port=0)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        check("둘째 카메라 없이 띄우면 cam2 없음, 주소 404, 저장 400", status()["cam2"] is None
+              and get(base + "/stream2.mjpg")[0] == 404 and get(base + "/snapshot2.jpg")[0] == 404
+              and post(base + "/save", {"cam": 2})[0] == 400)
+
+        httpd.shutdown()
         svc.close()
-        check("닫으면 스레드가 끝난다", not svc.thread.is_alive())
+        svc2.close()
+        check("닫으면 스레드가 끝난다", not svc.thread.is_alive() and not svc2.thread.is_alive())
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{OK} 통과, {FAIL} 실패")
