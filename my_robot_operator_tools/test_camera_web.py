@@ -649,8 +649,8 @@ def main():
         cap, path = CW.open_plain(find=two, make_cap=Cam2Node)
         check("안 열리는 장치는 건너뛰고 놓는다", cap is not None and path == "/dev/b" and ("release", "/dev/a") in log2
               and ("release", "/dev/b") not in log2, str(log2))
-        check("1280x720 MJPG 를 요청", cap.props.get(cv2.CAP_PROP_FRAME_WIDTH) == 1280
-              and cap.props.get(cv2.CAP_PROP_FRAME_HEIGHT) == 720
+        check("둘째는 크게 달라고 한다 (1920x1080 MJPG)", cap.props.get(cv2.CAP_PROP_FRAME_WIDTH) == 1920
+              and cap.props.get(cv2.CAP_PROP_FRAME_HEIGHT) == 1080
               and cap.props.get(cv2.CAP_PROP_FOURCC) == cv2.VideoWriter_fourcc(*"MJPG"))
         skip["/dev/b"] = 2
         cap, path = CW.open_plain(find=two, make_cap=Cam2Node)

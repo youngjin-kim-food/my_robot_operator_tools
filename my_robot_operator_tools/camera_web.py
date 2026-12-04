@@ -60,6 +60,7 @@ SETTINGS_FILE = os.path.join(HOME, ".config", "my_robot_operator_tools", "camera
 MEASURE_MSG = "깊이를 찍는 중입니다 (약 10초)"
 MAX_PROFILES = 8
 WIDTH, HEIGHT = 1280, 720
+WIDTH2, HEIGHT2 = 1920, 1080    # 둘째 카메라에 달라고 하는 크기 (가장 가까운 것을 준다: Arducam B0495 는 1920x1200)
 STREAM_FPS = 10             # 브라우저로 보내는 속도 (로봇 제어와 같은 PC 라 낮게)
 JPEG_QUALITY = 70
 IDLE_RELEASE_S = 10.0       # 보는 사람이 없으면 이만큼 뒤에 카메라를 놓는다
@@ -170,7 +171,8 @@ def open_plain(device=None, find=list_other_cameras, make_cap=_v4l2_capture):
     """둘째 카메라(보통 USB 카메라)를 연다. (cap, 경로) 또는 (None, 못 연 까닭).
 
     후보를 차례로 열어 영상이 실제로 오는 첫 장치를 쓴다. 켠 직후 몇 장은 빈 화면을 주는 카메라가
-    있어서 세 번까지 읽어 본다.
+    있어서 세 번까지 읽어 본다. 전체를 보는 카메라라 크게(1920x1080 에 가장 가까운 크기) 받는다:
+    실측(2026-12-04, Arducam B0495 1920x1200)으로 한 장 돌리기+압축 7.7 ms, 초당 10장이면 한 코어의 8%.
     """
     import cv2
     paths = [device] if device else [p for p, _ in find()]
@@ -179,9 +181,9 @@ def open_plain(device=None, find=list_other_cameras, make_cap=_v4l2_capture):
     for path in paths:
         cap = make_cap(path)
         if cap.isOpened():
-            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, WIDTH)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT)
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))     # 압축을 못 하는 카메라는 무시한다
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, WIDTH2)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT2)
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             for _ in range(3):
                 ok, frame = cap.read()
@@ -411,8 +413,10 @@ class CameraService:
                 frame = cv2.rotate(frame, cv2.ROTATE_180)
             h, w = frame.shape[:2]
             stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            cv2.putText(frame, stamp, (12, h - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4, cv2.LINE_AA)
-            cv2.putText(frame, stamp, (12, h - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 1, cv2.LINE_AA)
+            k = max(1.0, h / 720.0)                 # 큰 화면에서는 시각 글자도 같이 키운다
+            at, font = (int(12 * k), h - int(14 * k)), cv2.FONT_HERSHEY_SIMPLEX
+            cv2.putText(frame, stamp, at, font, 0.7 * k, (0, 0, 0), int(round(4 * k)), cv2.LINE_AA)
+            cv2.putText(frame, stamp, at, font, 0.7 * k, (255, 255, 255), int(round(k)), cv2.LINE_AA)
             ok, buf = cv2.imencode(".jpg", frame, enc)
             if ok:
                 with self.cond:
