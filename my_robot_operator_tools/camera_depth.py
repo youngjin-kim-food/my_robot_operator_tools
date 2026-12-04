@@ -503,7 +503,7 @@ def height_map(scene, plane, rot180=False):
     n, o = plane["n"], plane["tap"]
     e1, e2 = _plate_basis(n, rot180)
     P = scene.P.reshape(-1, 3)
-    ok = scene.valid.reshape(-1)
+    ok = scene.valid.reshape(-1).copy()     # 복사: 아래 &= 가 장면의 valid 를 깎으면 그 뒤 누름이 다 실패한다 (12/4 버그)
     d = P @ n.astype(np.float32) - np.float32(o @ n)
     ok &= (d > HMAP_H_RANGE_MM[0]) & (d < HMAP_H_RANGE_MM[1])
     x = P @ e1.astype(np.float32) - np.float32(o @ e1)

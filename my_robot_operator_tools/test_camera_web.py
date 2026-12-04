@@ -491,6 +491,11 @@ def main():
               code == 200 and abs(hm["volume_mm3"] - vol) < 0.12 * vol and hm["grid_mm"] == 0.5 and hm["noise_mm"] < 0.3
               and hm["view_deg"] < 15 and hm["filled"] > 0.95, str(hm))
         check("정면·가까이면 경고 없음", res["warnings"] == [], str(res["warnings"]))
+        tu, tv = TD.tap(scene, truth["c_t"] - 120 * truth["e1"] + 60 * truth["e2"])
+        code, r2 = post(base + "/measure/tap", {"id": mid, "role": "ref", "x": tu / 1279, "y": tv / 719, "rev": res["rev"]})
+        check("지도를 만든 뒤에도 기준면(판 밖)을 누를 수 있다", code == 200 and r2["ref"] is not None and r2["hmap"] is not None
+              and abs(r2["tilt_deg"] - 20) < 0.5, str(r2.get("error") or r2.get("tilt_deg")))
+        res = r2 if code == 200 else res
         code, body, ctype = get(base + f"/measure/heightmap.jpg?id={mid}")
         him = cv2.imdecode(np.frombuffer(body, np.uint8), cv2.IMREAD_COLOR)
         check("지도 그림 크기가 결과와 같다", code == 200 and ctype == "image/jpeg" and him.shape[:2] == (hm["img_h"], hm["img_w"]),

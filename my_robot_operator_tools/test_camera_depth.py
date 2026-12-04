@@ -268,7 +268,12 @@ def main():
     empty_spot = t["c_p"] - 20 * t["axis"] - 5 * t["pb"]
     plate = sc.plane_at(*tap(sc, empty_spot), compact=True)
     check(f"판 평면은 블록·압출선을 피해 맞는다 ({ang(plate['n'], t['n_p']):.2f}°)", ang(plate["n"], t["n_p"]) < 0.3)
+    valid0, P0 = sc.valid.copy(), sc.P.copy()
     hm = CD.height_map(sc, plate)
+    check("높이 지도를 만들어도 장면(잡힌 점·좌표)은 그대로다", np.array_equal(sc.valid, valid0) and np.array_equal(sc.P, P0),
+          f"valid {valid0.mean():.3f} → {sc.valid.mean():.3f}")
+    table = sc.plane_at(*tap(sc, t["c_t"] - 120 * t["e1"] + 60 * t["e2"]))
+    check(f"지도를 만든 뒤에도 판 밖(테이블)을 누를 수 있다 (점 {table['points']}개)", table["points"] > 1000)
     check(f"격자 0.5 mm, 판 잡음 {hm['noise_mm']:.2f} mm, 판 안 채움 {hm['filled']:.2f}, 보는 각도 {hm['view_deg']:.0f}°",
           hm["g"] == 0.5 and hm["noise_mm"] < 0.3 and hm["filled"] > 0.95 and hm["view_deg"] < 12)
 
