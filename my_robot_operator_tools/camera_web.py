@@ -20,6 +20,10 @@
     카메라, 둘째 = 전체를 보는 카메라). 둘째는 Orbbec 도 노트북 내장도 아닌 USB 카메라 가운데 첫 번째를
     자동으로 잡는다. 꽂거나 뽑으면 2초 안에 화면이 생기고 사라진다. 사진 저장·180° 돌리기는 카메라마다 따로.
     깊이를 찍는 동안에도 둘째 화면은 안 멈춘다.
+  - 인쇄할 때 자동으로 찍기 (2026-12-04, camera_run.py): 대시보드에서 인쇄를 시작하면 시작·끝 사진, 빨리 감기
+    영상(1초에 한 장), 끝난 뒤 깊이 한 장을 그 인쇄의 기록 폴더(~/experiment_records/auto/<런 번호>/camera/)에
+    넣는다. 찍는 동안에는 보는 사람이 없어도 카메라를 켜 둔다. 화면에서 손으로 시작·끝낼 수도 있고
+    (~/experiment_records/camera_runs/), [자동 찍기] 단추로 끌 수 있다.
 
 사용법:
     python3 camera_web.py --open     # 서버가 없으면 뒤에서 띄우고 브라우저를 연다
@@ -28,7 +32,7 @@
     python3 camera_web.py --serve --device /dev/video6   # 카메라를 직접 고를 때
     python3 camera_web.py --serve --device2 /dev/video8  # 둘째 카메라를 직접 고를 때
 
-⚠️ 로봇을 움직이는 명령은 없다. 영상 보기·사진 저장만.
+⚠️ 로봇을 움직이는 명령은 없다. 영상 보기·사진 저장·기록만.
 ⚠️ 실시간 영상은 컬러만 (일반 웹캠처럼 연다). 깊이는 잴 때만 Orbbec SDK 로 찍는다.
 """
 import argparse
@@ -50,6 +54,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from my_robot_operator_tools.sweep_web import load_key, lan_ip, port_open  # noqa: E402
 from my_robot_operator_tools import camera_depth as CD  # noqa: E402
+from my_robot_operator_tools import camera_run as CR  # noqa: E402
 
 PORT = 8766
 HOME = os.path.expanduser("~")
@@ -79,13 +84,17 @@ CAM2_SUFFIX = "_cam2"               # 둘째 카메라로 저장한 사진 이�
 # ─────────────────────────── 설정 ───────────────────────────
 
 def load_settings(path=SETTINGS_FILE):
-    """{"rotate180": bool, "rotate180_2": bool} (_2 = 둘째 카메라). 파일이 없거나 깨졌으면 기본값."""
+    """{"rotate180": bool, "rotate180_2": bool, "auto_capture": bool}. 파일이 없거나 깨졌으면 기본값.
+
+    _2 = 둘째 카메라. auto_capture = 인쇄할 때 자동으로 찍기 (안 적혀 있으면 켜짐: camera_run.auto_enabled 와 같은 규칙).
+    """
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
-        return {"rotate180": d.get("rotate180") is True, "rotate180_2": d.get("rotate180_2") is True}
+        return {"rotate180": d.get("rotate180") is True, "rotate180_2": d.get("rotate180_2") is True,
+                "auto_capture": d.get("auto_capture") is not False}
     except (OSError, ValueError, AttributeError):
-        return {"rotate180": False, "rotate180_2": False}
+        return {"rotate180": False, "rotate180_2": False, "auto_capture": True}
 
 
 def save_settings(settings, path=SETTINGS_FILE):
@@ -245,7 +254,7 @@ def open_capture(device=None, candidates=None, make_cap=_v4l2_capture, on_usb=or
 # ─────────────────────────── 서비스 (화면과 무관, 시험 가능) ───────────────────────────
 
 class CameraService:
-    """보는 사람이 있을 때만 카메라를 열어 최신 JPEG 한 장을 들고 있는다."""
+    """보는 사람이 있을 때만 (또는 자동 찍기가 켜 두라고 한 동안) 카메라를 열어 최신 JPEG 한 장을 들고 있는다."""
 
     def __init__(self, opener=open_capture, device=None, fps=STREAM_FPS,
                  idle_release_s=IDLE_RELEASE_S, retry_s=RETRY_S, snap_dir=SNAP_DIR, rotate180=False,
@@ -258,6 +267,8 @@ class CameraService:
         self.cond = threading.Condition()
         self.jpeg, self.seq, self.frame_t = None, 0, 0.0
         self.viewers, self.last_want = 0, 0.0
+        self.holds = 0              # 자동 찍기가 켜 두라고 한 수 (보는 기기 수에는 안 넣는다)
+        self.clean_want, self.clean, self.clean_seq = 0, None, -1     # 시각 글자를 넣기 전의 화면 (still 이 달랄 때만 복사)
         self.state, self.source, self.size = "꺼짐", "", (0, 0)
         self.fails = 0              # 카메라를 못 열었거나 영상이 끊긴 횟수 (기다리는 쪽이 까닭을 바로 안다)
         self.paused, self.cap_open = None, False   # 깊이를 찍는 동안 카메라를 놓는다 (까닭 글)
@@ -277,6 +288,40 @@ class CameraService:
             self.viewers += n
             self.last_want = time.monotonic()
             self.cond.notify_all()
+
+    def hold(self, n):
+        """보는 사람이 없어도 카메라를 켜 둔다 (+1) / 그만 켜 둔다 (-1). 인쇄를 찍는 동안 쓴다."""
+        with self.cond:
+            self.holds = max(0, self.holds + n)
+            self.cond.notify_all()
+
+    def grab(self):
+        """지금 화면을 기다리지 않고 준다 (카메라를 켜지는 않는다). (jpeg, 번호) 또는 영상이 없으면 (None, 번호)."""
+        with self.cond:
+            return (self.jpeg, self.seq) if self._live() else (None, self.seq)
+
+    def still(self, timeout=2.0):
+        """시각 글자가 없는 깨끗한 화면 한 장 (BGR 배열, 180° 돌리기는 적용). 못 받으면 None.
+
+        부른 뒤에 새로 읽은 화면을 준다. 카메라를 못 열면 timeout 을 다 채우지 않고 바로 None.
+        """
+        end = time.monotonic() + timeout
+        with self.cond:
+            fails, seq0 = self.fails, self.seq
+            self.clean_want += 1
+            try:
+                while True:
+                    self.last_want = time.monotonic()
+                    self.cond.notify_all()
+                    if self.clean is not None and self.clean_seq > seq0:
+                        return self.clean
+                    if self.fails != fails or time.monotonic() >= end:
+                        return None
+                    self.cond.wait(0.05)
+            finally:
+                self.clean_want -= 1
+                if self.clean_want == 0:
+                    self.clean = None                       # 큰 배열을 들고 있지 않는다
 
     def wait_frame(self, after_seq, timeout=2.0):
         """after_seq 보다 새 화면이 올 때까지 기다린다. (jpeg, seq) 또는 (None, after_seq)"""
@@ -351,7 +396,7 @@ class CameraService:
         return self.jpeg is not None and time.monotonic() - self.frame_t < STALE_S
 
     def _wanted(self):
-        return self.viewers > 0 or time.monotonic() - self.last_want < self.idle_release_s
+        return self.viewers > 0 or self.holds > 0 or time.monotonic() - self.last_want < self.idle_release_s
 
     def _failed(self, why):
         """못 열었거나 끊겼다: 까닭을 남기고, 다시 해 보기 전에 잠깐 쉰다."""
@@ -411,6 +456,7 @@ class CameraService:
                 continue
             if self.rotate180:
                 frame = cv2.rotate(frame, cv2.ROTATE_180)
+            clean = frame.copy() if self.clean_want else None      # 글자를 넣기 전에 (달라는 쪽이 있을 때만)
             h, w = frame.shape[:2]
             stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             k = max(1.0, h / 720.0)                 # 큰 화면에서는 시각 글자도 같이 키운다
@@ -422,6 +468,8 @@ class CameraService:
                 with self.cond:
                     self.jpeg, self.seq, self.frame_t = buf.tobytes(), self.seq + 1, time.monotonic()
                     self.size, self.state = (w, h), "켜짐"
+                    if clean is not None:
+                        self.clean, self.clean_seq = clean, self.seq
                     self.cond.notify_all()
             rest = self.period - (time.monotonic() - t0)
             if rest > 0:
@@ -478,6 +526,23 @@ class Measure:
             self._drop_hmap()
             self._render()
             return self.result
+        finally:
+            self.busy.release()
+
+    def capture_scene(self, wait_s=30.0):
+        """깊이 한 장을 찍어 장면을 그대로 돌려준다 (자동 찍기용). 화면에서 재던 장면·누른 면은 건드리지 않는다.
+
+        다른 기기가 재는 중이면 wait_s 까지 기다린다. 찍는 동안 실시간 화면이 멈추는 것은 capture 와 같다.
+        """
+        if not self.busy.acquire(timeout=wait_s):
+            raise MeasureBusy("다른 기기에서 재는 중이라 깊이를 못 찍었습니다")
+        try:
+            if not self.cam.pause(MEASURE_MSG):
+                raise CD.DepthError("실시간 카메라가 안 놓입니다")
+            try:
+                return self.capturer()
+            finally:
+                self.cam.resume()
         finally:
             self.busy.release()
 
@@ -754,8 +819,14 @@ class Measure:
 BOUNDARY = "frame"
 
 
-def make_handler(svc, key, lan_url, measure=None, settings_path=None, svc2=None, find2=None):
-    """svc2 = 둘째 카메라 서비스 (없으면 화면 하나), find2() = 지금 꽂힌 둘째 카메라 후보 [(경로, 이름)]."""
+RUN_FILE_TYPES = {".mp4": "video/mp4", ".avi": "video/x-msvideo", ".jpg": "image/jpeg",
+                  ".csv": "text/csv; charset=utf-8", ".json": "application/json; charset=utf-8"}
+RUN_LIST_KEYS = ("key", "id", "name", "label", "source", "started_at", "duration_s", "dir", "cams", "depth")
+
+
+def make_handler(svc, key, lan_url, measure=None, settings_path=None, svc2=None, find2=None, recorder=None):
+    """svc2 = 둘째 카메라 서비스 (없으면 화면 하나), find2() = 지금 꽂힌 둘째 카메라 후보 [(경로, 이름)],
+    recorder = 인쇄를 찍는 녹화기 (camera_run.Recorder, 없으면 그 카드가 안 보인다)."""
     def cam2_status():
         if svc2 is None:
             return None
@@ -795,6 +866,50 @@ def make_handler(svc, key, lan_url, measure=None, settings_path=None, svc2=None,
             self.end_headers()
             self.wfile.write(body)
 
+        def _send_file(self, path, ctype):
+            """기록 파일 하나. 영상을 휴대폰에서 틀 수 있게 일부만 달라는 요청(Range)을 받는다."""
+            try:
+                f = open(path, "rb")
+            except OSError:
+                return self._send(404, {"error": "파일이 없습니다"})
+            with f:
+                size = os.fstat(f.fileno()).st_size
+                start, end, code = 0, size - 1, 200
+                m = re.match(r"bytes=(\d*)-(\d*)$", (self.headers.get("Range") or "").strip())
+                if m and (m.group(1) or m.group(2)):
+                    if m.group(1):
+                        start = int(m.group(1))
+                        end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+                    else:
+                        start = max(0, size - int(m.group(2)))
+                    if start > end:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return None
+                    code = 206
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(end - start + 1))
+                self.send_header("Accept-Ranges", "bytes")
+                if code == 206:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                f.seek(start)
+                left = end - start + 1
+                try:
+                    while left > 0:
+                        chunk = f.read(min(1 << 16, left))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        left -= len(chunk)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    self.close_connection = True
+            return None
+
         def _stream(self, cam):
             self.send_response(200)
             self.send_header("Content-Type", f"multipart/x-mixed-replace; boundary={BOUNDARY}")
@@ -833,7 +948,21 @@ def make_handler(svc, key, lan_url, measure=None, settings_path=None, svc2=None,
             if path == "/stream2.mjpg" and svc2 is not None:
                 return self._stream(svc2)
             if path == "/status":                    # 상태만 본다 (카메라를 켜 두는 건 영상 연결이다)
-                return self._send(200, dict(svc.status(), ui=UI_VERSION, cam2=cam2_status()))
+                return self._send(200, dict(svc.status(), ui=UI_VERSION, cam2=cam2_status(),
+                                            run=None if recorder is None else recorder.state()))
+            if path == "/run/list" and recorder is not None:
+                runs = []
+                for r in recorder.recent():
+                    runs.append({k: r.get(k) for k in RUN_LIST_KEYS})
+                    runs[-1]["note"] = "" if r.get("reason") in CR.NORMAL_ENDS else (r.get("reason") or "")
+                return self._send(200, {"runs": runs})
+            if path == "/run/file" and recorder is not None:
+                rec, name = recorder.find(q.get("key", "")), q.get("name", "")
+                if rec is None or name != os.path.basename(name) or name not in (rec.get("files") or []):
+                    return self._send(404, {"error": "그런 기록 파일이 없습니다"})
+                return self._send_file(os.path.join(rec["dir"], name),
+                                       RUN_FILE_TYPES.get(os.path.splitext(name)[1].lower(),
+                                                          "application/octet-stream"))
             if path == "/snapshot.jpg" or (path == "/snapshot2.jpg" and svc2 is not None):
                 jpeg, why = (svc if path == "/snapshot.jpg" else svc2).latest()
                 if jpeg is None:
@@ -907,6 +1036,34 @@ def make_handler(svc, key, lan_url, measure=None, settings_path=None, svc2=None,
                 if n == 1 and measure is not None:
                     measure.rerender()
                 return self._send(200, {"rotate180": on, "kept": kept, "cam": n})
+            if path in ("/run/start", "/run/stop", "/run/auto") and recorder is not None:
+                if path == "/run/auto":
+                    on = body.get("on")
+                    if not isinstance(on, bool):
+                        return self._send(400, {"error": "on 은 true 또는 false"})
+                    kept = bool(settings_path)
+                    if settings_path:
+                        try:
+                            cur = load_settings(settings_path)
+                            cur["auto_capture"] = on
+                            save_settings(cur, settings_path)
+                        except OSError:
+                            kept = False
+                    return self._send(200, {"enabled": on, "kept": kept, "run": recorder.state()})
+                if path == "/run/start":
+                    if body.get("source") == "launcher":    # 대시보드의 런 감싸기가 보낸 알림 (camera_run.py start)
+                        res = recorder.start(run_id=str(body.get("id") or ""), rtype=str(body.get("type") or ""),
+                                             name=str(body.get("name") or ""), source="launcher",
+                                             pid=body.get("pid"), log=body.get("log"))
+                    else:                                   # 화면의 [지금부터 찍기]
+                        res = recorder.start(label=str(body.get("label") or ""))
+                else:
+                    res = recorder.stop(run_id=str(body.get("id") or "") or None, rc=body.get("rc"),
+                                        log=body.get("log"))
+                res["run"] = recorder.state()
+                if not res.get("ok"):
+                    res["error"] = res.get("why", "")
+                return self._send(200 if res.get("ok") else 409, res)
             if path.startswith("/measure/") and measure is not None:
                 try:
                     mid = str(body.get("id", ""))
@@ -945,10 +1102,11 @@ def make_handler(svc, key, lan_url, measure=None, settings_path=None, svc2=None,
     return H
 
 
-def make_server(svc, key, host="0.0.0.0", port=PORT, measure=None, settings_path=None, svc2=None, find2=None):
+def make_server(svc, key, host="0.0.0.0", port=PORT, measure=None, settings_path=None, svc2=None, find2=None,
+                recorder=None):
     lan_url = f"http://{lan_ip()}:{port}/?k={key}"
     httpd = ThreadingHTTPServer((host, port),
-                                make_handler(svc, key, lan_url, measure, settings_path, svc2, find2))
+                                make_handler(svc, key, lan_url, measure, settings_path, svc2, find2, recorder))
     httpd.daemon_threads = True
     return httpd, lan_url
 
@@ -973,7 +1131,7 @@ PAGE_HTML = """<!doctype html>
   .bar { height:6px; background:linear-gradient(90deg, var(--lav200), #fff); }
   main { max-width:1100px; margin:0 auto; padding:16px; }
   main.two { max-width:1700px; }            /* 카메라가 둘이면 넓게, 화면을 나란히 */
-  main.two #mcard { max-width:1068px; }
+  main.two #mcard, main.two #rcard { max-width:1068px; }
   .views { display:grid; gap:14px; grid-template-columns:minmax(0,1fr); }
   @media (min-width:900px) { main.two .views { grid-template-columns:minmax(0,1fr) minmax(0,1fr); } }
   .vt { font-size:15px; font-weight:600; margin:2px 2px 8px; }
@@ -996,6 +1154,8 @@ PAGE_HTML = """<!doctype html>
   button:disabled { opacity:.5; cursor:default; }
   .note { font-size:13px; color:var(--gray700); margin-top:10px; word-break:break-all; }
   #saved, #saved2, #msaved { font-size:14px; color:var(--gray700); word-break:break-all; }
+  #rlist a { color:var(--purple); font-weight:600; text-decoration:none; }
+  #rlist td { word-break:break-all; }
   h2 { font-size:18px; margin:0 0 6px; }
   .card + .card { margin-top:16px; }
   .steps { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
@@ -1060,6 +1220,23 @@ PAGE_HTML = """<!doctype html>
   <div class="note">다른 기기에서 볼 주소: __LAN_URL__<br>
   이 화면을 닫으면 10초 뒤 카메라가 꺼집니다. 로봇을 움직이는 기능은 없습니다.<br>
   USB 카메라를 하나 더 꽂으면 '전체 보기' 화면이 옆에 생깁니다 (노트북 내장 카메라는 안 씁니다).</div>
+</div>
+
+<div class="card" id="rcard" hidden>
+  <h2>인쇄할 때 자동으로 찍기</h2>
+  <div class="note" style="margin-top:0">대시보드에서 인쇄를 시작하면 시작·끝 사진, 빨리 감기 영상(1초에 한 장, 10배속), 끝난 뒤 깊이 한 장을
+  그 인쇄의 기록 폴더(experiment_records/auto/런 번호/camera)에 넣습니다. 찍는 동안에는 이 화면을 닫아도 카메라가 켜져 있습니다.
+  로봇 없이 찍으려면 [지금부터 찍기] 를 누르세요 (experiment_records/camera_runs 에 남습니다).</div>
+  <div class="row">
+    <span class="pill"><span class="dot" id="rdot"></span><span id="rstate">확인 중</span></span>
+    <button class="sub" id="rauto">자동 찍기</button>
+    <input type="text" id="rlabel" placeholder="이름표 (예: 손으로 짜기)" maxlength="40">
+    <button id="rstart">지금부터 찍기</button>
+    <button id="rstop" hidden>그만 찍기</button>
+    <span id="rmsg" class="note" style="margin:0"></span>
+  </div>
+  <div class="warn" id="rwarn" hidden></div>
+  <div class="res" id="rlist" hidden></div>
 </div>
 
 <div class="card" id="mcard">
@@ -1177,6 +1354,7 @@ async function poll() {
     const c2 = s.cam2 && s.cam2.present ? s.cam2 : null;
     setTwo(c2);
     if (c2) V2.show(c2);
+    rshow(s.run);
   } catch (e) {
     DOWN = true;
     V1.down(); V2.down();
@@ -1288,6 +1466,85 @@ $('msave').onclick = async () => {
   M.busy = false;
 };
 $('mclose').onclick = () => { $('mwork').hidden = true; $('mbusy').textContent = ''; $('mstart').textContent = '깊이 찍기'; };
+
+// ── 인쇄할 때 자동으로 찍기: 상태, 켜고 끄기, 손으로 시작·끝, 최근 기록
+const R = {rev: -1, active: null, busy: false};
+function rdur(s) { s = Math.round(s || 0); const m = Math.floor(s / 60); return (m ? m + '분 ' : '') + (s % 60) + '초'; }
+function rwhen(iso) { return String(iso || '').slice(5, 16).replace('T', ' '); }
+function rshow(run) {
+  $('rcard').hidden = !run;
+  if (!run) return;
+  const a = run.active;
+  R.active = a;
+  let t = '쉬는 중';
+  if (a) {
+    const n = Object.values(a.frames).reduce((x, y) => Math.max(x, y), 0);
+    t = '찍는 중 · ' + (a.name || a.id) + ' · ' + rdur(a.elapsed_s) + ' · 사진 ' + n + '장';
+  } else if (run.finishing) t = '정리 중 (영상을 만들고 있습니다)';
+  $('rdot').className = 'dot ' + (a || run.finishing ? 'on' : '');
+  $('rstate').textContent = t;
+  $('rauto').classList.toggle('active', run.enabled);
+  $('rauto').textContent = run.enabled ? '자동 찍기 켜짐' : '자동 찍기 꺼짐';
+  $('rstart').hidden = !!a; $('rlabel').hidden = !!a; $('rstop').hidden = !a;
+  $('rwarn').hidden = !run.problem;
+  if (run.problem) $('rwarn').textContent = '⚠ ' + rwhen(run.problem.at) + ' 인쇄는 못 찍었습니다: ' + run.problem.why;
+  if (run.rev !== R.rev) { R.rev = run.rev; rlist(); }
+}
+async function rlist() {
+  let runs;
+  try {
+    const r = await fetch('/run/list?k=' + encodeURIComponent(K), {cache: 'no-store'});
+    if (!r.ok) return;
+    runs = (await r.json()).runs;
+  } catch (e) { return; }
+  const box = $('rlist');
+  box.hidden = !runs.length;
+  if (!runs.length) return;
+  const link = (run, name, text) => name ? '<a target="_blank" rel="noopener" href="/run/file?k=' + encodeURIComponent(K) +
+    '&key=' + encodeURIComponent(run.key) + '&name=' + encodeURIComponent(name) + '">' + text + '</a>' : '';
+  let h = '<b>최근 기록</b><table>';
+  for (const run of runs) {
+    const rows = [];
+    for (const n of ['2', '1']) {                          // 전체 보기 카메라를 먼저
+      const c = (run.cams || {})[n];
+      if (!c) continue;
+      const p = [link(run, c.video, '영상'), link(run, c.start, '시작 사진'), link(run, c.end, '끝 사진')].filter(Boolean);
+      if (p.length) rows.push((n === '1' ? '재는 카메라' : '전체 보기') + ': ' + p.join(' · '));
+    }
+    if (run.depth) rows.push('깊이 한 장 있음 (depth_after.npz)');
+    h += '<tr><td>' + esc(rwhen(run.started_at)) + '</td><td><b>' + esc(run.name || run.label || run.id) + '</b> · ' +
+         rdur(run.duration_s) + (run.note ? ' · <span style="color:var(--coral)">' + esc(run.note) + '</span>' : '') +
+         (rows.length ? '<br>' + rows.join('<br>') : '') +
+         '<br><span style="color:var(--gray700)">' + esc(run.dir) + '</span></td></tr>';
+  }
+  box.innerHTML = h + '</table>';
+}
+async function rdo(path, body, doing) {
+  if (R.busy) return;
+  R.busy = true; $('rmsg').textContent = doing;
+  try {
+    const j = await mpost(path, body);
+    $('rmsg').textContent = '';
+    if (j.run) rshow(j.run);
+    return j;
+  } catch (e) {
+    $('rmsg').textContent = '⚠ ' + e.message;
+    if (e.data && e.data.run) rshow(e.data.run);
+  } finally { R.busy = false; }
+}
+$('rauto').onclick = async () => {
+  const j = await rdo('/run/auto', {on: !$('rauto').classList.contains('active')}, '');
+  if (j && !j.kept) $('rmsg').textContent = '바꿨지만 설정을 저장하지 못했습니다';
+};
+$('rstart').onclick = async () => {
+  const j = await rdo('/run/start', {label: $('rlabel').value}, '시작하는 중…');
+  if (j) $('rlabel').value = '';
+};
+$('rstop').onclick = async () => {
+  if (R.active && R.active.source === 'launcher' && !confirm('대시보드가 시작한 인쇄를 찍는 중입니다. 그만 찍을까요?')) return;
+  const j = await rdo('/run/stop', {}, '끝내는 중…');
+  if (j) $('rmsg').textContent = '정리해서 넣는 중: ' + (j.dest || j.dir || '');
+};
 
 // ── 높이 지도: 판을 정면으로 편 그림, 선을 그으면 단면, 3D 로 돌려 보기
 const H = {p0: null, surf: null, surfKey: '', yaw: -0.5, el: 0.95, ex: 3, drag: null};
@@ -1477,9 +1734,20 @@ def serve(port=PORT, host="0.0.0.0", device=None, device2=None):
             return [(device2, os.path.basename(device2))] if os.path.exists(device2) else []
     else:
         find2 = list_other_cameras
-    httpd, lan_url = make_server(svc, key, host, port, measure=Measure(svc), settings_path=SETTINGS_FILE,
-                                 svc2=svc2, find2=find2)
+    measure = Measure(svc)
+
+    def cam_name(n):                                # 기록에 남길 카메라 이름
+        found = list_candidates() if n == 1 else find2()
+        return found[0][1] if found else ""
+
+    recorder = CR.Recorder({1: svc, 2: svc2}, depth=measure.capture_scene, name_of=cam_name,
+                           enabled=lambda: load_settings()["auto_capture"])
+    httpd, lan_url = make_server(svc, key, host, port, measure=measure, settings_path=SETTINGS_FILE,
+                                 svc2=svc2, find2=find2, recorder=recorder)
     print(f"관제 카메라 웹: {lan_url}  (이 PC: http://localhost:{port}/?k={key})", flush=True)
+    left = recorder.recover()                       # 찍는 도중에 꺼졌던 기록이 있으면 뒤에서 마무리한다
+    if left:
+        print(f"찍다 만 기록 {left}개를 마무리합니다", flush=True)
     httpd.serve_forever()
 
 

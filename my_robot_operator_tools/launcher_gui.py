@@ -78,6 +78,8 @@ def active_bed_name():
     except Exception:                                             # noqa: BLE001
         return None, ""
 REPORT_ARCHIVER = os.path.join(HOME, "experiment_records", "archive_run_outputs.sh")
+# 인쇄할 때 자동으로 찍기: 런 앞뒤로 관제 카메라 서버에 알리는 도구 (camera_run.py, 2026-12-04)
+CAMERA_RUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera_run.py")
 
 # ── Lavender 테마 (2026-10-16, 사용자 디자인 시스템 "Lavender Research Presentation") ──
 # 흰 바탕 + 연보라 카드 + Pretendard. 색은 뜻으로만 쓴다: 초록 = 켜짐·정상, 회색 = 꺼짐(문제 아님),
@@ -298,10 +300,34 @@ SAFE_POSES_DEG = {
 }
 
 
+def _camera_hook(run_type, log_prefix):
+    """인쇄 앞뒤로 관제 카메라 서버에 '시작·끝' 을 알리는 셸 조각 셋 (시작, 종료 코드 챙기기, 끝).
+
+    서버는 그 사이에 사진·빨리 감기 영상을 찍어 이 런의 기록 폴더(auto/<런 번호>/camera)에 넣는다.
+    ⚠️ 로봇 쪽을 막거나 바꾸지 않는다:
+       - 시작 알림은 뒤에서 돈다 (기다리지 않는다). 입력·출력을 끊어, 인쇄 스크립트가 터미널에서
+         묻는 것(높이 등)을 가로채지 않는다. 서버가 죽어 있어도 인쇄는 그대로 시작한다.
+       - 끝 알림은 인쇄와 보관이 다 끝난 뒤, 10초 제한으로. 실패해도 종료 코드($rc)는 그대로다.
+       - 작은따옴표를 쓰지 않는다 (build_shell_script 가 명령 전체를 echo '...' 로 한 번 찍는다).
+    """
+    hook = shlex.quote(CAMERA_RUN)
+    start = (f'( timeout 30 python3 {hook} start --id "$run_stamp" --type {shlex.quote(run_type)} '
+             f'--name {shlex.quote(log_prefix)} --log "$run_log" --pid $$ '
+             '</dev/null >/dev/null 2>&1 & ); ')
+    keep_rc = 'cam_rc=$rc; '        # 보관 단계가 $rc 를 바꾸기 전의, 인쇄 명령 자체의 종료 코드
+    stop = (f'timeout 10 python3 {hook} stop --id "$run_stamp" --rc "$cam_rc" --log "$run_log" '
+            '</dev/null || true; ')
+    return start, keep_rc, stop
+
+
 def _report_run_command(
         run_type, log_prefix, motion_command, source_scripts, input_file=None,
-        requested_layers=None, perimeter_only=False):
-    """Wrap a motion command with a unique log and report-artifact archive step."""
+        requested_layers=None, perimeter_only=False, camera=True):
+    """Wrap a motion command with a unique log and report-artifact archive step.
+
+    camera=True 면 인쇄 앞뒤로 관제 카메라에 알린다 (_camera_hook). 로봇이 안 움직이는 검사 실행은 False.
+    """
+    cam_start, cam_keep_rc, cam_stop = _camera_hook(run_type, log_prefix) if camera else ("", "", "")
     archive_parts = [
         shlex.quote(REPORT_ARCHIVER),
         '--run-id "$run_stamp"',
@@ -327,14 +353,17 @@ def _report_run_command(
         f'mkdir -p {shlex.quote(os.path.join(HOME, "run_logs"))}; '
         f'run_log={shlex.quote(os.path.join(HOME, "run_logs"))}/'
         f'{shlex.quote(log_prefix)}_$run_stamp.txt; '
+        + cam_start +
         "{ " + motion_command + '; } 2>&1 | tee "$run_log"; '
         'rc=$?; '
+        + cam_keep_rc
         + archive_command
         + '; archive_rc=$?; '
         'if [ "$archive_rc" -ne 0 ]; then '
         'echo "[archive] report archive failed with status $archive_rc"; '
         'if [ "$rc" -eq 0 ]; then rc=$archive_rc; fi; '
         'fi; '
+        + cam_stop +
         'exit "$rc"'
     )
 
@@ -1893,7 +1922,8 @@ class DrawCircleWindow:
         cmd = _report_run_command(
             "shape", f"shape_{sh}", inner,
             source_scripts=[os.path.join(HOME, "cubemars_ros2_control",
-                                         "scripts", "draw_circle.py")])
+                                         "scripts", "draw_circle.py")],
+            camera=not dry)         # 검사(dry-run)는 로봇이 안 움직이니 관제 카메라로 찍지 않는다
         # ⚠️ label을 "원 그리기"로 둬야 launch()의 MoveIt/Home Zero 검사를 탄다.
         self.launcher.launch({"label": "원 그리기",
                               "title": "원 그리기 (검사)" if dry else "원 그리기",
@@ -3513,7 +3543,9 @@ class LauncherGui:
         self._camera_btn = _btn(right, "관제 카메라", self.open_camera, font=FB(12), padx=18, pady=9)
         self._camera_btn.pack(side="left", padx=(0, 12))
         Tooltip(self._camera_btn, "관제 카메라의 실시간 화면과 [깊이로 재기](높이 지도) 를 브라우저로 엽니다. "
-                                  "로봇이 꺼져 있어도 되고, 로봇을 움직이지 않습니다.")
+                                  "로봇이 꺼져 있어도 되고, 로봇을 움직이지 않습니다.\n"
+                                  "인쇄를 시작하면 사진과 빨리 감기 영상을 자동으로 찍어 그 인쇄의 기록 폴더에 "
+                                  "넣습니다 (그 페이지에서 끌 수 있습니다).")
         jog_item = COMMAND_BY_LABEL["Joint Jog"]
         self._jog_quick = _btn(right, "툭툭 조그", lambda it=jog_item: self.launch(it),
                                bg=LAVENDER_100, fg=PURPLE_800, hover_bg=LAVENDER_200,

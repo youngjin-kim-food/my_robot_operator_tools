@@ -415,7 +415,7 @@ def main():
         check("실시간 화면이 돌아간다 (표시가 오른쪽 아래로)", where == "오른쪽 아래", where)
         check("시각 글자는 그대로 왼쪽 아래 (바로 선다)", im[-30:-5, 5:150].max() > 200, str(im[-30:-5, 5:150].max()))
         check("상태에 보인다", json.loads(get(base + "/status")[1])["rotate180"] is True)
-        check("설정 파일에 남는다", CW.load_settings(conf) == {"rotate180": True, "rotate180_2": False},
+        check("설정 파일에 남는다", CW.load_settings(conf) == {"rotate180": True, "rotate180_2": False, "auto_capture": True},
               str(CW.load_settings(conf)))
         svc2 = CW.CameraService(opener=w.opener, fps=50, idle_release_s=0.4, retry_s=0.1,
                                 rotate180=CW.load_settings(conf)["rotate180"])
@@ -424,7 +424,7 @@ def main():
         check("다시 켜도 돌린 채로", im2[-25:, -35:, 2].mean() > 150)
         svc2.close()
         open(os.path.join(tmp, "bad.json"), "w").write("{깨짐")
-        off = {"rotate180": False, "rotate180_2": False}
+        off = {"rotate180": False, "rotate180_2": False, "auto_capture": True}     # 자동 찍기는 안 적혀 있으면 켜짐
         check("설정 파일이 없거나 깨졌으면 안 돌림", CW.load_settings(os.path.join(tmp, "none.json")) == off
               and CW.load_settings(os.path.join(tmp, "bad.json")) == off)
 
@@ -712,18 +712,20 @@ def main():
         check("둘째만 돌린다", code == 200 and body == {"rotate180": True, "kept": True, "cam": 2}
               and svc2.rotate180 is True and svc.rotate180 is before, str(body))
         check("설정 파일: 둘째 값이 들어가고 첫째 값은 그대로",
-              CW.load_settings(conf) == {"rotate180": before, "rotate180_2": True}, str(CW.load_settings(conf)))
+              CW.load_settings(conf) == {"rotate180": before, "rotate180_2": True, "auto_capture": True},
+              str(CW.load_settings(conf)))
         time.sleep(0.2)
         im2 = cv2.imdecode(np.frombuffer(get(base + "/snapshot2.jpg")[1], np.uint8), cv2.IMREAD_COLOR)
         check("둘째 화면이 실제로 돌아간다 (표시가 오른쪽 아래로)", im2[-25:, -35:, 2].mean() > 150 > im2[:25, :35, 2].mean())
         post(base + "/rotate", {"on": not before})
         check("첫째를 바꿔도 둘째 설정은 남는다",
-              CW.load_settings(conf) == {"rotate180": not before, "rotate180_2": True}, str(CW.load_settings(conf)))
+              CW.load_settings(conf) == {"rotate180": not before, "rotate180_2": True, "auto_capture": True},
+              str(CW.load_settings(conf)))
         post(base + "/rotate", {"on": before, "cam": 1})
         st = status()
         check("상태에 카메라마다 돌림 표시", st["rotate180"] is before and st["cam2"]["rotate180"] is True)
         boot = CW.load_settings(conf)
-        check("다시 켜면 둘 다 읽는다", boot == {"rotate180": before, "rotate180_2": True}, str(boot))
+        check("다시 켜면 둘 다 읽는다", boot == {"rotate180": before, "rotate180_2": True, "auto_capture": True}, str(boot))
 
         rel2, opens2 = w2.releases, w2.opens
         code, res = post(base + "/measure/capture")
